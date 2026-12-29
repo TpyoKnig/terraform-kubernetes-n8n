@@ -329,6 +329,16 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   read one, and `docs/upgrading-n8n.md`'s plan and apply steps now say to
   run without it and to review the warnings. Port of
   [terraform-aws-n8n#143](https://github.com/n8n-io/terraform-aws-n8n/pull/143).
+- The single-instance code path from `tests/scripts/smoke-test.sh` (the
+  SQLite PVC check, the main-pod task runner sidecar and Python runner
+  checks, and the JS + Python execution workflow), the `DEPLOY_MODE`
+  variable, and every mode branch. This module always deploys queue mode,
+  so that branch tested a topology it never creates, and a broken
+  deployment missing its `n8n-worker` Deployment was silently tested as
+  that other topology instead of failing. The script now has one code path
+  and fails when `n8n-worker` is absent, reporting a real `NotFound` as a
+  missing Deployment and any other `kubectl` error verbatim. Ported from
+  `n8n-io/terraform-aws-n8n#152`.
 
 ### Fixed
 
@@ -342,6 +352,29 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   carries a `Link` pagination header, since a truncated list could hide the
   newest release. Ported from n8n-io/terraform-aws-n8n#191 (the paginated
   half; the rest of that change was already ported).
+- **`tests/scripts/smoke-test.sh` fails on missing workers and failed queue executions.**
+  An execution still `new` or `waiting` when the polls run out, or whose
+  status the API never returned, now fails instead of warning (an empty
+  execution list still warns, since
+  `n8n_executions_data_save_on_success = "none"` deletes successful runs);
+  a missing or unreadable `n8n-worker` is reported once and the checks that
+  need a worker skip with "reported above"; the runner check counts only
+  `task offer` or `[runner:js|py]` log lines, not "Waiting for task
+  broker"; a missing Python is a preflight error instead of a silent skip
+  of the API and execution checks; a failing `kubectl get scaledobject` is
+  reported instead of aborting the script under `set -e`; and the queue
+  workflow now runs a JS Code node when the worker runner sidecar exists
+  and a Python Code node when the launcher config the sidecar loads lists a
+  python runner (an info line says when Python is not exercised;
+  `SMOKE_SKIP_PYTHON=true` leaves it out). A not-Ready worker
+  `ScaledObject` already failed here and still does.
+  Ported from `n8n-io/terraform-aws-n8n#155`; its multi-main leader check
+  has no counterpart because this module never runs multi-main.
+- `tests/scripts/smoke-test.sh` selected each Deployment's pods with
+  `app.kubernetes.io/component=n8n-main` (and `n8n-worker`,
+  `n8n-webhook-processor`), but the chart labels them `main`, `worker` and
+  `webhook-processor`, so its unhealthy-pod warning matched nothing and could
+  never fire. It now derives the label value from the Deployment name.
 
 ## [0.5.1], Live-validation follow-ups
 
