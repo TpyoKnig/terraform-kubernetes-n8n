@@ -354,7 +354,7 @@ variable "n8n_payload_size_max" {
 }
 
 variable "n8n_extra_helm_values" {
-  description = "Raw YAML merged on top of the module-rendered chart values. The escape hatch for chart knobs this module exposes no typed input for. Merging is Helm's, which coalesces maps but replaces lists outright, so an overlay that sets a list the module already renders substitutes its own rather than adding to it. The environment is not one of those lists on chart 2.x: the module sends it as the env.shared, env.worker and env.taskRunner maps, so an overlay can add or change a single variable under env.shared, env.worker or env.taskRunner without replacing the rest, and Helm lets the overlay's value win over the module's. A name the chart computes from its own values (N8N_PORT and the DB_, QUEUE_ and EXECUTIONS_ families, and so on) fails the Helm render when an env map sets it, so set the chart value instead, or put the name in chartEnvOverrides for a deliberate replacement. config.extraEnv and the chart's other pre-2.0 extraEnv lists were retired in chart 2.0, and an overlay naming one fails the render. n8n_extra_env and n8n_extra_env_from_secret are the typed inputs for caller environment."
+  description = "Raw YAML merged on top of the module-rendered chart values. The escape hatch for chart knobs this module exposes no typed input for. Merging is Helm's, which coalesces maps but replaces lists outright, so an overlay that sets a list the module already renders substitutes its own rather than adding to it. The environment is not one of those lists on chart 2.x: the module sends it as the env.shared, env.worker and env.taskRunner maps, so an overlay can add or change a single variable under env.shared, env.worker or env.taskRunner without replacing the rest, and Helm lets the overlay's value win over the module's. A name the chart computes from its own values (N8N_PORT and the DB_, QUEUE_ and EXECUTIONS_ families, and so on) fails the Helm render when an env map sets it, so set the chart value instead, or put the name in chartEnvOverrides for a deliberate replacement. config.extraEnv and the chart's other pre-2.0 extraEnv lists were retired in chart 2.0, and an overlay naming one fails the render. The module owns queueMode.enabled and taskRunners.enabled; use n8n_task_runners_enabled to control runners. n8n_extra_env and n8n_extra_env_from_secret are the typed inputs for caller environment."
   type        = string
   default     = ""
   nullable    = false
@@ -373,6 +373,15 @@ variable "n8n_extra_helm_values" {
       true
     )
     error_message = "n8n_extra_helm_values must not set config.extraEnv. Chart 2.0 retired that list and fails the Helm render on it. Set plain variables with n8n_extra_env and secretKeyRef ones with n8n_extra_env_from_secret, or overlay a single variable under env.shared."
+  }
+  validation {
+    # These settings define the pod topology the capacity model accounts for.
+    # queue mode is always on; runner enablement has a typed module input.
+    condition = (
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).queueMode, {})), []), "enabled") &&
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []), "enabled")
+    )
+    error_message = "n8n_extra_helm_values must not set queueMode.enabled or taskRunners.enabled. The module always enables queue mode and exposes runner control through n8n_task_runners_enabled, keeping pod topology and capacity accounting aligned."
   }
 }
 

@@ -6661,9 +6661,34 @@ run "extra_helm_values_may_not_replace_the_env_list" {
 
   expect_failures = [var.n8n_extra_helm_values]
 }
+run "extra_helm_values_may_not_override_queue_mode_or_task_runner_topology" {
+  command = plan
 
-# Everything else the overlay reaches is still the escape hatch it is meant to
-# be. A guard that rejected the whole input would be a different feature.
+  variables {
+    n8n_extra_helm_values = <<-YAML
+      queueMode:
+        enabled: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "extra_helm_values_may_not_override_task_runner_enablement" {
+  command = plan
+
+  variables {
+    n8n_extra_helm_values = <<-YAML
+      taskRunners:
+        enabled: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+# Other chart knobs remain in the escape hatch. Only queueMode.enabled and
+# taskRunners.enabled are reserved because the module owns those topology bits.
 #
 # No assert, deliberately. The guard is a variable validation, so an overlay it
 # over-reached on would fail the plan and fail this run: the run completing is
@@ -8158,28 +8183,20 @@ run "the_capacity_model_counts_the_runner_on_workers_only_on_chart_2" {
     error_message = "With runners on, peak must stay 10400m: the 200m sidecar is counted on the 10 workers (7000m includes it) and not on main (1000m)."
   }
 }
-
-run "the_capacity_model_counts_main_runner_when_extra_values_disable_queue_mode" {
+run "the_capacity_model_counts_main_runner_when_queue_mode_values_are_deleted" {
   command = plan
 
   variables {
     n8n_task_runners_enabled = true
-    n8n_extra_helm_values    = <<-YAML
-      queueMode:
-        enabled: false
-    YAML
+    n8n_extra_helm_values    = "queueMode: null"
   }
 
   assert {
-    condition     = local.n8n_chart_has_worker_only_runners && try(local.n8n_extra_values_decoded.queueMode.enabled, true) == false && local.n8n_main_task_runner_cpu_millis == 200
-    error_message = "A queueMode.enabled=false Helm overlay makes the chart render the main runner sidecar, so the main CPU term must include 200m."
-  }
-
-  assert {
-    condition     = local.n8n_peak_cpu_request_millis == 10600
-    error_message = "With queue mode disabled through the Helm overlay, capacity must include the main runner (10600m total)."
+    condition     = local.n8n_main_task_runner_cpu_millis == 200 && local.n8n_peak_cpu_request_millis == 10600
+    error_message = "Deleting queueMode through the Helm overlay removes the module's enabled setting, so capacity must include the main runner."
   }
 }
+
 
 run "the_capacity_model_counts_no_runner_anywhere_when_runners_are_off" {
   command = plan

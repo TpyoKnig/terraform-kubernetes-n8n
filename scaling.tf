@@ -49,12 +49,10 @@ locals {
       tonumber(local.n8n_chart_version_parts[0]) == 1 && tonumber(local.n8n_chart_version_parts[1]) >= 12
     )
   )
-  # n8n_extra_helm_values is merged after the module's queue-mode values, so
-  # count main's sidecar whenever the effective overlay disables queue mode.
-  n8n_main_task_runner_cpu_millis = (
-    local.n8n_chart_has_worker_only_runners &&
-    try(local.n8n_extra_values_decoded.queueMode.enabled, true) == true
-  ) ? 0 : local.n8n_cpu_request_millis["task_runner"]
+  # A null queueMode overlay deletes the module's enabled value; count main's
+  # runner in that case. Other overlays retain queueMode.enabled = true.
+  n8n_queue_mode_enabled_after_overlay = try(local.n8n_extra_values_decoded.queueMode, true) == null ? false : try(local.n8n_extra_values_decoded.queueMode.enabled, true) == true
+  n8n_main_task_runner_cpu_millis      = local.n8n_chart_has_worker_only_runners && local.n8n_queue_mode_enabled_after_overlay ? 0 : local.n8n_cpu_request_millis["task_runner"]
 
   n8n_cpu_requests_readable = alltrue([
     for quantity in values(local.n8n_cpu_requests) : can(tonumber(trimsuffix(quantity, "m")))
