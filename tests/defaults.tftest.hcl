@@ -8159,6 +8159,28 @@ run "the_capacity_model_counts_the_runner_on_workers_only_on_chart_2" {
   }
 }
 
+run "the_capacity_model_counts_main_runner_when_extra_values_disable_queue_mode" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      queueMode:
+        enabled: false
+    YAML
+  }
+
+  assert {
+    condition     = local.n8n_chart_has_worker_only_runners && try(local.n8n_extra_values_decoded.queueMode.enabled, true) == false && local.n8n_main_task_runner_cpu_millis == 200
+    error_message = "A queueMode.enabled=false Helm overlay makes the chart render the main runner sidecar, so the main CPU term must include 200m."
+  }
+
+  assert {
+    condition     = local.n8n_peak_cpu_request_millis == 10600
+    error_message = "With queue mode disabled through the Helm overlay, capacity must include the main runner (10600m total)."
+  }
+}
+
 run "the_capacity_model_counts_no_runner_anywhere_when_runners_are_off" {
   command = plan
 
