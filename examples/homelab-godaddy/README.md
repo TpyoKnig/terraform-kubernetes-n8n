@@ -32,7 +32,7 @@ export GODADDY_API_SECRET="..."
 
 cp terraform.tfvars.example terraform.tfvars   # then edit
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 Prefer the environment variables over `terraform.tfvars`: the values are credentials for your whole domain, not just this record.

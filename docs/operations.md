@@ -360,7 +360,7 @@ turn into pods stuck `Pending` during the first burst that needed them. At plan
 time the module sums allocatable CPU across the schedulable nodes and warns when
 the ceilings exceed it.
 
-```
+```text
 Warning: Check block assertion failed
 
 Autoscaler maxima exceed the CPU this cluster can schedule. At their ceilings

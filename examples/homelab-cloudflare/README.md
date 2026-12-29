@@ -30,7 +30,7 @@ cp terraform.tfvars.example terraform.tfvars
 export CLOUDFLARE_API_TOKEN=...   # needs Zone:DNS:Edit on that zone (this is the token that manages the DNS record above, a separate token from the ClusterIssuer's own Zone:DNS:Edit + Zone:Zone:Read one described above)
 
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 The token is read from `CLOUDFLARE_API_TOKEN` in preference to `terraform.tfvars`, so it never lands in a file you might commit.

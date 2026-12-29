@@ -308,7 +308,7 @@ tasks:
         cmd: cd modules/{{.SUBMODULE}} && terraform-docs .
 
   markdown:
-    desc: markdownlint against README.md, docs/*.md, CONTRIBUTING.md, and AGENTS.md (not CHANGELOG.md/ROADMAP.md/SECURITY.md; not CI-gated; see .markdownlint.jsonc).
+    desc: markdownlint against README.md, docs/*.md, CONTRIBUTING.md, and AGENTS.md (not CHANGELOG.md/ROADMAP.md/SECURITY.md; CI-gated via the markdownlint job; see .markdownlint.jsonc).
     cmds:
       - markdownlint README.md CONTRIBUTING.md AGENTS.md docs/*.md
 
@@ -325,13 +325,13 @@ tasks:
       TF_FLOOR_VERSION, a second Terraform binary this task does not
       install; reproduce it locally by pointing `terraform` on PATH at the
       floor binary and re-running `task test`, or trust CI's own test-floor
-      job. naming, inputs-reach-workload and example-parity do have their
-      own CI jobs, run here too for one local command. The webhook-routes CI
+      job. naming, inputs-reach-workload, example-parity and markdown do have
+      their own CI jobs, run here too for one local command. The webhook-routes CI
       job only runs check-webhook-routes.sh's offline unit test (see that
       task's own desc for why the live check is excluded), so this task
       calls the test script directly rather than `task webhook-routes`,
-      which would also run the live, network-reaching check. Only banners
-      and markdown are local-only, not CI-gated at all.
+      which would also run the live, network-reaching check. Only banners is
+      local-only, not CI-gated at all.
     cmds:
       - task: fmt
       - task: validate

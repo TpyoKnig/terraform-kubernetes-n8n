@@ -291,6 +291,40 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   n8n 3.x. Set `300` to keep the old limit. When it is set, the value goes to
   both `env.shared` and `env.taskRunner`, because the runner sidecar applies
   the limit too and `env.shared` does not reach it.
+- CI gates markdownlint (new `markdownlint` job, `markdownlint-cli` pinned by
+  `MARKDOWNLINT_VERSION`, same files and `.markdownlint.jsonc` as `task
+  markdown`). Port of
+  [terraform-aws-n8n#128](https://github.com/n8n-io/terraform-aws-n8n/pull/128),
+  except that the 15 errors the lint had accumulated while it was local-only
+  are fixed at the source instead of being wrapped in
+  `markdownlint-disable`: `<cluster>-app`, `<prefix>:...`, `<tag>` and
+  `<unknown>` placeholders in `variables.tf` and `outputs.tf` descriptions
+  are now backticked, URLs in them are autolinks, and `README.md` is
+  regenerated; the ordered list in `AGENTS.md`, the unlabelled fence in
+  `docs/operations.md` and the unspaced fence in `README.md` are fixed
+  directly. Descriptions only: no behaviour change.
+- `tests/scripts/check-checkov.sh` runs a second checkov pass over the module
+  root with `tests/checkov/opt-in.tfvars`, which turns on the default-off
+  toggles (`metrics_lan_expose`, `cnpg_lan_expose`, `n8n_extra_ca_pem`,
+  `n8n_image_pull_secrets`), and fails if the pass does not reach
+  `kubernetes_service_v1.n8n_main_metrics_lan[0]` and
+  `kubernetes_service_v1.cnpg_lan[0]`. checkov resolves a toggle-gated
+  resource differently from an always-on one, so a green default scan said
+  nothing reliable about what the toggles turn on; no new finding. The
+  script also strips every `TF_VAR_*` from checkov's environment, since an
+  exported one made upstream's checkov 3.3.20 ignore `--var-file`. Port of
+  [terraform-aws-n8n#130](https://github.com/n8n-io/terraform-aws-n8n/pull/130)
+  (generic part; the redis exporter it hardened has no counterpart here) and
+  [#199](https://github.com/n8n-io/terraform-aws-n8n/pull/199).
+- The `terraform apply` quickstart in each `examples/homelab*` README now
+  passes `-compact-warnings`, which shortens the kubernetes provider's
+  "Deprecated Resource" warnings on the unversioned `kubernetes_secret`
+  resources (see "`kubernetes` provider requirement" in
+  `docs/upgrading-n8n.md`) to one-line summaries. It shortens every other
+  warning too, so `examples/homelab/README.md` says to rerun without it to
+  read one, and `docs/upgrading-n8n.md`'s plan and apply steps now say to
+  run without it and to review the warnings. Port of
+  [terraform-aws-n8n#143](https://github.com/n8n-io/terraform-aws-n8n/pull/143).
 
 ### Fixed
 

@@ -63,7 +63,7 @@ cp terraform.tfvars.example terraform.tfvars
 
 
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 Then check both hostnames do what they should:

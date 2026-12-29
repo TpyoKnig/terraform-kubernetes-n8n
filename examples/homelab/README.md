@@ -48,8 +48,10 @@ cp terraform.tfvars.example terraform.tfvars
 # Edit terraform.tfvars and set ui_host
 
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
+
+`-compact-warnings` shortens the kubernetes provider's "Deprecated Resource" warnings to one-line summaries, and does the same to every other warning, including the plan-time capacity warning described under "Scaling it up". Rerun without the flag to read a warning in full.
 
 To reach the UI: `open $(terraform output -raw n8n_url)`.
 
