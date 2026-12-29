@@ -382,8 +382,9 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   dot-separated Secret-name label to be 63 characters or fewer. This is a
   stricter module contract; Kubernetes' Secret-name validation still allows
   names up to 253 characters total. `n8n_dns_config.searches` entries now
-  require DNS labels to be 63 characters or fewer. Ports
-  n8n-io/terraform-aws-n8n#127.
+  require DNS labels to be 63 characters or fewer. Ported from
+  n8n-io/terraform-aws-n8n#127. The 63-character Secret-name rule applies to
+  the four inputs listed above; other Secret references are unchanged.
 
 ## [0.5.1], Live-validation follow-ups
 
