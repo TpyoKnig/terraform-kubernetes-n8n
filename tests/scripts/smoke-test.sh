@@ -1141,6 +1141,7 @@ PYEOF
               warn "Execution still in state '$exec_state' after ${exec_wait_seconds}s"
               info "May be slow to process - check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             fi
+            break
           fi
         done
       else
