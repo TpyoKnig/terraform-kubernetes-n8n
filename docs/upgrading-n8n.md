@@ -223,8 +223,10 @@ with "already exists" instead.
 Helm diff. `maxUnavailable` rather than `minAvailable`, so a one-replica
 Deployment can still be evicted whole: at the default
 `n8n_worker_keda_min_replicas = 1` the worker budget protects nothing until
-KEDA (or the CPU HPA) runs two or more workers. Voluntary-disruption guard
-only: a node can still be force-removed after a drain timeout without
+KEDA (or the CPU HPA) runs two or more workers. With
+`n8n_worker_keda_min_replicas = 0` and an empty queue the Deployment sits at
+zero pods, the budget selects nothing and blocks nothing. Voluntary-disruption
+guard only: a node can still be force-removed after a drain timeout without
 honoring either budget.
 
 ## Chart 1.17.0 -> 1.20.0

@@ -4045,27 +4045,16 @@ run "an_overlay_declaring_ingress_without_enabled_keeps_the_module_value" {
   expect_failures = [check.an_ingress_in_front_means_at_least_one_proxy_hop]
 }
 
-# ── A worker floor of zero deletes the pool ───────────────────────────────────
-# The input was documented as accepting 0 because "KEDA scales a ScaledObject
-# queueMode.workerReplicaCount, and the chart gates the worker Deployment, its
-# ScaledObject and its HPA on `gt (int workerReplicaCount) 0` (unchanged in
-# chart 2.0).
-# So 0 rendered no Deployment, no ScaledObject and no HPA: the editor works,
-# webhooks answer, the queue fills, and no execution ever runs.
-run "a_worker_floor_of_zero_is_rejected" {
-  command = plan
-
-  variables {
-    n8n_worker_keda_min_replicas = 0
-  }
-
-  expect_failures = [var.n8n_worker_keda_min_replicas]
-}
-
-# Rejected on the KEDA path too, which is the one the old justification was
-# written for. The ScaledObject the reasoning depended on is gated on the same
-# number, so attesting KEDA does not rescue it.
-run "a_worker_floor_of_zero_is_rejected_even_with_keda" {
+# ── A worker floor of zero: KEDA scale-to-zero ────────────────────────────────
+# The chart gates both the worker Deployment and the worker ScaledObject on
+# `gt (int workerReplicaCount) 0`. Passing the raw floor through as
+# queueMode.workerReplicaCount used to render neither at 0, which is why the
+# input once required 1 or more. queueMode.workerReplicaCount is now
+# local.n8n_worker_replica_count, floored at 1, while keda.worker.minReplicaCount
+# keeps the caller's raw floor, so KEDA itself scales the Deployment to zero.
+# Accepted only on the KEDA path: the CPU HPA the chart uses otherwise cannot
+# scale to zero.
+run "keda_worker_floor_of_zero_is_accepted_and_floors_the_chart_count_at_one" {
   command = plan
 
   variables {
@@ -4073,21 +4062,342 @@ run "a_worker_floor_of_zero_is_rejected_even_with_keda" {
     k8s_keda_installed           = true
   }
 
+  assert {
+    condition     = local.n8n_worker_replica_count == 1 && local.k8s_values_final.queueMode.workerReplicaCount == 1
+    error_message = "queueMode.workerReplicaCount must stay 1 at a KEDA floor of 0, or the chart renders no worker Deployment and no ScaledObject."
+  }
+
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.minReplicaCount == 0
+    error_message = "keda.worker.minReplicaCount must carry the raw floor of 0 so KEDA scales the worker Deployment to zero."
+  }
+
+  # The chart's schema rejects hpa.worker.minReplicas below 1 even with the HPA
+  # disabled, so it follows the floored count rather than the raw floor.
+  assert {
+    condition     = local.k8s_values_final.hpa.worker.minReplicas == 1 && local.k8s_values_final.hpa.worker.enabled == false
+    error_message = "hpa.worker.minReplicas must stay 1 at a KEDA floor of 0: the chart's schema rejects 0."
+  }
+}
+
+run "worker_replica_count_tracks_the_floor_above_one" {
+  command = plan
+
+  variables {
+    n8n_worker_keda_min_replicas = 5
+    n8n_worker_keda_max_replicas = 10
+  }
+
+  assert {
+    condition     = local.n8n_worker_replica_count == 5 && local.k8s_values_final.queueMode.workerReplicaCount == 5
+    error_message = "queueMode.workerReplicaCount must equal the floor when it is 1 or more."
+  }
+}
+
+# An HPA cannot scale to zero (the API server rejects minReplicas 0), so a
+# floor of 0 without KEDA would fail at apply. Rejected at plan instead.
+run "a_worker_floor_of_zero_is_rejected_without_keda" {
+  command = plan
+
+  variables {
+    n8n_worker_keda_min_replicas = 0
+  }
+
   expect_failures = [var.n8n_worker_keda_min_replicas]
 }
 
-run "the_worker_floor_keeps_a_pool_that_can_be_scaled" {
+run "a_negative_worker_floor_is_rejected" {
+  command = plan
+
+  variables {
+    n8n_worker_keda_min_replicas = -1
+    k8s_keda_installed           = true
+  }
+
+  expect_failures = [var.n8n_worker_keda_min_replicas]
+}
+
+run "the_default_worker_floor_keeps_a_pool_that_can_be_scaled" {
   command = plan
 
   assert {
-    condition     = var.n8n_worker_keda_min_replicas >= 1
-    error_message = "The default worker floor must render a worker Deployment, or the chart gates it away along with anything that could scale it back."
+    condition     = var.n8n_worker_keda_min_replicas == 1 && local.k8s_values_final.queueMode.workerReplicaCount == 1
+    error_message = "The default worker floor must stay 1 and render a worker Deployment."
+  }
+}
+
+# ── Worker KEDA pause ─────────────────────────────────────────────────────────
+# keda.worker.pause / pausedReplicaCount. Asserted on local.k8s_values_keda,
+# the map k8s_values_final merges in; tests/scripts/check-n8n-chart.sh renders
+# the real chart with it.
+run "worker_keda_pause_defaults_off_and_renders_nothing_new" {
+  command = plan
+
+  variables {
+    k8s_keda_installed = true
   }
 
   assert {
-    condition     = local.k8s_values_final.queueMode.workerReplicaCount >= 1
-    error_message = "queueMode.workerReplicaCount is what the chart gates the worker Deployment and ScaledObject on; below 1 it renders neither."
+    condition     = var.n8n_worker_keda_pause == false && var.n8n_worker_keda_paused_replica_count == null
+    error_message = "Worker KEDA autoscaling must not be paused by default, with no held replica count."
   }
+
+  # An always-present `pause: false` would change the Helm values string, a
+  # Helm upgrade every existing release would see for a feature it never uses.
+  assert {
+    condition     = length(local.k8s_values_keda_worker_pause) == 0 && !contains(keys(local.k8s_values_keda.keda.worker), "pause") && !contains(keys(local.k8s_values_keda.keda.worker), "pausedReplicaCount")
+    error_message = "With pause off, no pause keys may reach keda.worker."
+  }
+}
+
+run "worker_keda_pause_without_count_renders_only_pause" {
+  command = plan
+
+  variables {
+    k8s_keda_installed    = true
+    n8n_worker_keda_pause = true
+  }
+
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.pause == true && !contains(keys(local.k8s_values_keda.keda.worker), "pausedReplicaCount")
+    error_message = "Pause without a held count must render only pause = true, leaving pausedReplicaCount at the chart's null default."
+  }
+
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.minReplicaCount == 1 && local.k8s_values_keda.keda.worker.maxReplicaCount == 10 && length(local.k8s_values_keda.keda.worker.triggers) == 2
+    error_message = "Merging the pause keys must leave the rest of keda.worker untouched."
+  }
+}
+
+run "worker_keda_pause_with_a_count_renders_both_keys" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 2
+  }
+
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.pause == true && local.k8s_values_keda.keda.worker.pausedReplicaCount == 2
+    error_message = "keda.worker.pause and pausedReplicaCount must reach the chart values."
+  }
+}
+
+run "worker_keda_pause_accepts_a_zero_hold_count" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 0
+  }
+
+  # Zero must survive as a real value, not be dropped as falsy or unset.
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.pausedReplicaCount == 0
+    error_message = "A held count of 0 must reach keda.worker as pausedReplicaCount = 0."
+  }
+}
+
+run "worker_keda_pause_is_allowed_at_a_worker_floor_of_zero" {
+  command = plan
+
+  variables {
+    k8s_keda_installed           = true
+    n8n_worker_keda_min_replicas = 0
+    n8n_worker_keda_pause        = true
+  }
+
+  assert {
+    condition     = local.k8s_values_keda.keda.worker.pause == true && local.k8s_values_final.queueMode.workerReplicaCount == 1
+    error_message = "Pause must still render at a floor of 0, where the worker ScaledObject still exists."
+  }
+}
+
+run "worker_keda_paused_replica_count_rejects_negative" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = -1
+  }
+
+  expect_failures = [var.n8n_worker_keda_paused_replica_count]
+}
+
+run "worker_keda_paused_replica_count_rejects_fractional" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 1.5
+  }
+
+  expect_failures = [var.n8n_worker_keda_paused_replica_count]
+}
+
+run "worker_keda_paused_replica_count_warns_when_inert" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_paused_replica_count = 2
+  }
+
+  assert {
+    condition     = length(local.k8s_values_keda_worker_pause) == 0
+    error_message = "A held count without pause must not reach the chart: it only renders while paused."
+  }
+
+  expect_failures = [check.worker_keda_paused_replica_count_requires_pause]
+}
+
+run "worker_keda_pause_warns_without_keda" {
+  command = plan
+
+  variables {
+    n8n_worker_keda_pause = true
+  }
+
+  expect_failures = [check.worker_keda_pause_requires_keda]
+}
+
+# ── Paused count in the capacity and connection-budget models ────────────────
+# While paused, KEDA holds workers at n8n_worker_keda_paused_replica_count,
+# which can exceed n8n_worker_keda_max_replicas. Both models take the larger of
+# the two (local.n8n_worker_modeled_max_replicas). At the defaults the CPU peak
+# is 10600m (worker 10 x 700m) and the connection peak 190 (10 x (1 + 10 + 8)).
+run "capacity_model_counts_a_paused_count_above_the_worker_max" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 25
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 25 && local.n8n_peak_cpu_request_millis == 21100
+    error_message = "A paused count of 25 above the worker max of 10 must be modeled in the CPU peak (10600m + 15 x 700m = 21100m), got worker ${local.n8n_worker_modeled_max_replicas} and ${local.n8n_peak_cpu_request_millis}m."
+  }
+}
+
+run "capacity_model_keeps_the_worker_max_when_the_paused_count_is_below_it" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 2
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    error_message = "A paused count below the worker max must not lower the modeled ceiling: the model is max(maximum, paused count)."
+  }
+}
+
+run "capacity_model_keeps_the_worker_max_when_pause_has_no_count" {
+  command = plan
+
+  variables {
+    k8s_keda_installed    = true
+    n8n_worker_keda_pause = true
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    error_message = "Pausing without a count freezes workers at their current count, assumed within the maximum: the worker term stays at 10."
+  }
+}
+
+run "capacity_model_ignores_a_paused_count_while_pause_is_off" {
+  command = plan
+
+  variables {
+    k8s_keda_installed                   = true
+    n8n_worker_keda_paused_replica_count = 25
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    error_message = "A paused count while pause is off is inert and must not reach the CPU peak."
+  }
+
+  expect_failures = [check.worker_keda_paused_replica_count_requires_pause]
+}
+
+run "capacity_model_ignores_a_paused_count_without_keda" {
+  command = plan
+
+  variables {
+    n8n_worker_keda_pause                = true
+    n8n_worker_keda_paused_replica_count = 25
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10
+    error_message = "Without KEDA no ScaledObject carries the pause, so the paused count must not be modeled."
+  }
+
+  expect_failures = [check.worker_keda_pause_requires_keda]
+}
+
+# Defaults alone fit (190 of 200), so the warning can only come from the
+# paused count: 10 x (1 + 15 + 8) = 240. A model that kept counting only the
+# worker maximum would stay silent and fail this run.
+run "connection_budget_counts_a_paused_count_above_the_worker_max" {
+  command = plan
+
+  variables {
+    postgres_connection_budget_check_enabled = true
+    k8s_keda_installed                       = true
+    n8n_worker_keda_pause                    = true
+    n8n_worker_keda_paused_replica_count     = 15
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 15 && local.n8n_postgres_peak_connections == 240
+    error_message = "A paused count of 15 above the worker max of 10 must be modeled (worker 15, peak 240), got worker ${local.n8n_worker_modeled_max_replicas} and peak ${local.n8n_postgres_peak_connections}."
+  }
+
+  expect_failures = [check.postgres_pool_size_fits_known_max_connections]
+}
+
+run "connection_budget_keeps_the_worker_max_when_the_paused_count_is_below_it" {
+  command = plan
+
+  variables {
+    postgres_connection_budget_check_enabled = true
+    k8s_keda_installed                       = true
+    n8n_worker_keda_pause                    = true
+    n8n_worker_keda_paused_replica_count     = 0
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_postgres_peak_connections == 190
+    error_message = "A paused count of 0 must keep the worker term at 10 (peak 190), not drop it to 0."
+  }
+}
+
+run "connection_budget_ignores_a_paused_count_while_pause_is_off" {
+  command = plan
+
+  variables {
+    postgres_connection_budget_check_enabled = true
+    k8s_keda_installed                       = true
+    n8n_worker_keda_paused_replica_count     = 15
+  }
+
+  assert {
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_postgres_peak_connections == 190
+    error_message = "A paused count while pause is off is inert and must not be modeled (worker 10, peak 190)."
+  }
+
+  expect_failures = [check.worker_keda_paused_replica_count_requires_pause]
 }
 
 # n8n_webhook_hpa_enabled exists to let a caller attach their own policy, and

@@ -1177,7 +1177,7 @@ variable "n8n_webhook_pdb_enabled" {
 }
 
 variable "n8n_worker_pdb_enabled" {
-  description = "When true (the default), the module creates a PodDisruptionBudget with maxUnavailable = 1 for the default worker Deployment, so a voluntary node drain evicts at most one worker at a time. The n8n chart (2.0.0, the default) renders a budget for the main pods only, and only when main runs more than one replica (n8n-io/n8n-hosting#228), which this module never does. maxUnavailable rather than minAvailable, for the same reason cnpg_pdb_enabled gives for a single-instance CloudNativePG cluster: minAvailable = 1 on a one-replica Deployment blocks every voluntary eviction and stalls drains. At the default n8n_worker_keda_min_replicas = 1 this budget therefore protects nothing until KEDA (or the CPU HPA) runs two or more workers; raising that floor is what makes it effective, at the cost of one more pod. Evicted workers still depend on n8n_termination_grace_period for in-flight executions. Set to false to manage your own budget, or if a budget you already run already selects these pods. A budget you own named n8n-worker in this namespace makes the apply fail with \"already exists\"."
+  description = "When true (the default), the module creates a PodDisruptionBudget with maxUnavailable = 1 for the default worker Deployment, so a voluntary node drain evicts at most one worker at a time. The n8n chart (2.0.0, the default) renders a budget for the main pods only, and only when main runs more than one replica (n8n-io/n8n-hosting#228), which this module never does. maxUnavailable rather than minAvailable, for the same reason cnpg_pdb_enabled gives for a single-instance CloudNativePG cluster: minAvailable = 1 on a one-replica Deployment blocks every voluntary eviction and stalls drains. At the default n8n_worker_keda_min_replicas = 1 this budget therefore protects nothing until KEDA (or the CPU HPA) runs two or more workers; raising that floor is what makes it effective, at the cost of one more pod. At n8n_worker_keda_min_replicas = 0 it selects no pods while KEDA has the workers scaled to zero, so it is inert then and blocks nothing; it applies again as soon as KEDA scales workers up. Evicted workers still depend on n8n_termination_grace_period for in-flight executions. Set to false to manage your own budget, or if a budget you already run already selects these pods. A budget you own named n8n-worker in this namespace makes the apply fail with \"already exists\"."
   type        = bool
   default     = true
   nullable    = false
@@ -3172,7 +3172,7 @@ variable "k8s_keda_installed" {
 }
 
 variable "n8n_worker_keda_min_replicas" {
-  description = "Minimum worker replicas, and the worker Deployment's own replica count. KEDA keeps at least this many workers running even when the queue is empty. One number feeds three things the chart derives from it: the ScaledObject's minReplicaCount, the CPU HPA's minReplicas off the KEDA path, and queueMode.workerReplicaCount. Must be at least 1. That last one is why: the chart gates the worker Deployment itself on `gt workerReplicaCount 0`, and gates the worker ScaledObject on the same expression, so 0 does not park the pool at zero, it renders no worker Deployment and no autoscaler to bring one back. KEDA's native scale-to-zero is not reachable through this input for that reason: it would need the Deployment to exist with a ScaledObject floor of 0, and a single value cannot say both."
+  description = "Minimum worker replicas, including 0. On the KEDA path (k8s_keda_installed = true) KEDA keeps at least this many workers running even when the queue is empty, and at 0 scales the worker Deployment to zero natively, then back up when jobs queue in Redis (cooldown 60s, polling 15s; the first job after a scale-to-zero waits for a worker pod to start). It feeds keda.worker.minReplicaCount, KEDA's own floor, and the CPU HPA's minReplicas off the KEDA path, where the HPA cannot scale to zero, so 0 is rejected there. queueMode.workerReplicaCount is floored at 1 independently of this value (local.n8n_worker_replica_count in scaling.tf): the chart gates the worker Deployment and the worker ScaledObject on `gt workerReplicaCount 0`, so passing 0 through would render neither. The worker Deployment's replica count itself is left to the autoscaler. At 0 the default worker PodDisruptionBudget (n8n_worker_pdb_enabled) selects no pods while workers are scaled down and protects nothing."
   type        = number
   default     = 1
   nullable    = false
@@ -3183,16 +3183,35 @@ variable "n8n_worker_keda_min_replicas" {
   }
 
   validation {
-    # 0 used to be accepted here, on the reasoning that KEDA scales a
-    # ScaledObject to zero natively. It does, but this input never reaches
-    # KEDA alone: it is also queueMode.workerReplicaCount, and chart 1.10.0
-    # gates both templates/deployment-worker.yaml and
-    # templates/scaledobject-worker.yaml on `gt (int workerReplicaCount) 0`.
-    # So 0 rendered no worker Deployment, no ScaledObject and no HPA: a
-    # deployment whose editor works, whose webhooks answer, and where no
-    # execution ever runs, with nothing failing to say so.
-    condition     = var.n8n_worker_keda_min_replicas == floor(var.n8n_worker_keda_min_replicas) && var.n8n_worker_keda_min_replicas >= 1
-    error_message = "n8n_worker_keda_min_replicas must be a whole number of replicas, 1 or greater. 0 does not park the worker pool at zero: the chart gates the worker Deployment and the worker ScaledObject on this same number, so 0 renders neither, and nothing is left to scale a worker back up when jobs arrive. The queue then fills while the editor and the webhook processors keep answering normally. KEDA's scale-to-zero would need the Deployment to exist with a ScaledObject floor of 0, which one value cannot express."
+    condition     = var.n8n_worker_keda_min_replicas == floor(var.n8n_worker_keda_min_replicas) && var.n8n_worker_keda_min_replicas >= 0
+    error_message = "n8n_worker_keda_min_replicas must be a whole number of replicas, 0 or greater."
+  }
+
+  validation {
+    # An HPA cannot scale to zero (the API server rejects minReplicas 0
+    # without the alpha HPAScaleToZero gate), so 0 is only a floor KEDA can
+    # honour. Cross-variable reference, so the ternary guard form AGENTS.md
+    # asks for rather than `||`.
+    condition     = var.n8n_worker_keda_min_replicas >= 1 ? true : var.k8s_keda_installed
+    error_message = "n8n_worker_keda_min_replicas = 0 needs k8s_keda_installed = true. Without KEDA the chart's CPU HPA scales the workers, and an HPA cannot scale to zero: the API server rejects minReplicas 0. Attest KEDA, or use 1 or more."
+  }
+}
+
+variable "n8n_worker_keda_pause" {
+  description = "Pause KEDA autoscaling of the worker Deployment (sets autoscaling.keda.sh/paused on the worker ScaledObject, the chart's keda.worker.pause). While paused, KEDA stops reconciling and workers hold their current replica count, or n8n_worker_keda_paused_replica_count when that is also set. Use for a maintenance window or to drain the queue ahead of a migration without disabling KEDA outright. Requires k8s_keda_installed = true (a plan-time warning fires otherwise: the CPU HPA has no pause). Applies only to the chart's default worker Deployment. The worker Deployment and its ScaledObject always render regardless of n8n_worker_keda_min_replicas, so pause always has a ScaledObject to land on. Sent to the chart only while true, so a caller who never sets it sees no Helm values diff."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "n8n_worker_keda_paused_replica_count" {
+  description = "Replica count the worker Deployment holds while n8n_worker_keda_pause is true (sets autoscaling.keda.sh/paused-replicas, the chart's keda.worker.pausedReplicaCount). Null (the default) freezes workers at whatever count they had when paused. 0 scales workers to zero, e.g. to stop consuming jobs while they queue in Redis ahead of a migration. Ignored, with a plan-time warning, when n8n_worker_keda_pause is false. While paused, an explicit count above n8n_worker_keda_max_replicas replaces that maximum in the plan-time node-capacity and database connection-budget warnings. A null count is assumed to be within the maximum, so workers already held above it when paused are not warned about."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.n8n_worker_keda_paused_replica_count == null ? true : (var.n8n_worker_keda_paused_replica_count == floor(var.n8n_worker_keda_paused_replica_count) && var.n8n_worker_keda_paused_replica_count >= 0)
+    error_message = "n8n_worker_keda_paused_replica_count must be a whole number of 0 or more, or null to freeze workers at their current count."
   }
 }
 

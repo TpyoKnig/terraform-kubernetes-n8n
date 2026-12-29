@@ -105,12 +105,51 @@ can only take 10 at a time, so a large burst keeps `bull:jobs:wait` elevated
 long enough for KEDA to add replicas, each of which also takes up to 10 and so
 actually shares the load.
 
-Scale-down is governed by Kubernetes' own HPA stabilization window, 300
-seconds by default, not by the `ScaledObject`'s `cooldownPeriod`:
-`cooldownPeriod` only governs scale-to-zero, which this module's worker
-ScaledObject never reaches (`n8n_worker_keda_min_replicas` is validated
-`>= 1`), so it has nothing to govern here. See the comment above
-`k8s_values_keda` in `locals.tf`.
+Scale-down while workers are above the floor is governed by Kubernetes' own HPA
+stabilization window, 300 seconds by default, not by the `ScaledObject`'s
+`cooldownPeriod`. `cooldownPeriod` (60s) only governs the last step, scale-to-zero,
+which applies only when `n8n_worker_keda_min_replicas = 0` (next section). See
+the comment above `k8s_values_keda` in `locals.tf`.
+
+### Scaling workers to zero
+
+`n8n_worker_keda_min_replicas = 0` lets KEDA remove the last worker once
+`bull:jobs:wait` and `bull:jobs:active` have been empty for `cooldownPeriod`
+(60s) and start one again when a job queues in Redis (polling interval 15s). The
+first execution after an idle spell therefore waits for the KEDA poll plus a
+worker pod start (image already on the node: seconds; otherwise a pull). Webhooks
+and the editor keep answering while workers are at zero, the executions queue.
+
+Constraints:
+
+- It needs `k8s_keda_installed = true`. The chart's CPU HPA cannot scale to zero
+  (the API server rejects `minReplicas: 0`), so `0` fails validation without KEDA.
+- The chart gates both the worker Deployment and the worker `ScaledObject` on
+  `queueMode.workerReplicaCount > 0`, so the module floors that value at 1
+  (`local.n8n_worker_replica_count`) while `keda.worker.minReplicaCount` keeps
+  the raw `0`. The Deployment and `ScaledObject` always render; KEDA owns the
+  replica count from the first reconcile. This reverses the earlier rule that
+  the input must be `>= 1`.
+- With zero workers the worker `PodDisruptionBudget` selects no pods and blocks
+  nothing, and applies again as soon as workers scale up.
+
+### Pausing worker autoscaling
+
+`n8n_worker_keda_pause = true` sets the `autoscaling.keda.sh/paused` annotation
+on the worker `ScaledObject` (chart `keda.worker.pause`): KEDA stops reconciling
+and workers hold their current count. Add `n8n_worker_keda_paused_replica_count`
+(`keda.worker.pausedReplicaCount`, annotation
+`autoscaling.keda.sh/paused-replicas`) to hold a specific count instead, `0`
+included, for example to let jobs queue in Redis ahead of a migration.
+
+- Both inputs are inert without `k8s_keda_installed = true`, and a held count is
+  inert without `n8n_worker_keda_pause = true`; each case raises a plan-time
+  warning.
+- While paused, a held count above `n8n_worker_keda_max_replicas` replaces that
+  maximum in the node-capacity and database connection-budget warnings, so the
+  checks model what the cluster will actually run.
+- Unpausing (`n8n_worker_keda_pause = false`) removes both annotations and KEDA
+  resumes scaling from the held count.
 
 ## No licence, and one main pod
 
