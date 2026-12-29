@@ -105,7 +105,6 @@ OPT_IN_RESOURCES=(
   "kubernetes_service_v1.n8n_main_metrics_lan[0]"
   "kubernetes_service_v1.cnpg_lan[0]"
   "kubernetes_secret.n8n_ca_bundle"
-  "kubernetes_service_account_v1.n8n"
 )
 
 echo "checkov pass 2/2: opt-in resources, module root only (--var-file $OPT_IN_TFVARS)"
@@ -131,7 +130,7 @@ fi
 grep -E "^(Passed checks|terraform scan results)" "$OPT_IN_REPORT" || true
 
 for address in "${OPT_IN_RESOURCES[@]}"; do
-  if ! grep -qF "for resource: $address" "$OPT_IN_REPORT"; then
+  if ! awk -v address="$address" 'index($0, "for resource: ") { sub(/^.*for resource: /, ""); if ($0 == address) found = 1 } END { exit !found }' "$OPT_IN_REPORT"; then
     echo "checkov pass 2 did not reach $address: no check was evaluated against it." >&2
     echo "Either its toggle is missing from $OPT_IN_TFVARS or the resource was renamed." >&2
     exit 1

@@ -199,8 +199,10 @@ scan that includes them reports the module's resources only through those
 calls, so the var-file never reaches the root's variables. Pass 2 also fails
 if it did not reach each address in the script's `OPT_IN_RESOURCES`, so a
 rename or a toggle that stops resolving cannot shrink coverage unnoticed.
-The two CA and ServiceAccount resources are reported without count indices by
-checkov 3.4.7 even when their toggles resolve.
+The CA bundle is reported without an index when enabled, but as `[0]` when
+its toggle is omitted. The ServiceAccount is unindexed both with and without
+its toggle, so its presence cannot prove that opt-in path was evaluated and
+it is not included in `OPT_IN_RESOURCES`.
 **When you add an opt-in `kubernetes_*` resource that checkov has a check
 for, add its toggle to the tfvars and its address to that list**, then curate
 what the pass reports exactly as for always-on code: fixed, or annotated at

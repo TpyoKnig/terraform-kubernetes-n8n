@@ -16,13 +16,16 @@
 #
 # Every count gate in the module root, and why it is or is not below:
 #
-#   Listed (checkov has a check for the resource type):
+#   Listed (the opt-in scan asserts this exact checkov address):
 #     kubernetes_service_v1.n8n_main_metrics_lan   metrics_lan_expose.enabled
 #     kubernetes_service_v1.cnpg_lan               cnpg_lan_expose.enabled
 #     kubernetes_secret.n8n_ca_bundle              n8n_extra_ca_pem
-#     kubernetes_service_account_v1.n8n            n8n_image_pull_secrets
 #
-#   Not listed because the default scan already reaches them:
+#   Not listed because the default scan already reaches them or checkov cannot
+#   distinguish the opt-in state:
+#     kubernetes_service_account_v1.n8n (n8n_image_pull_secrets): checkov 3.4.7
+#       reports it without an index with both the toggle omitted and enabled,
+#       so its presence does not prove the opt-in path was evaluated.
 #     kubernetes_secret.n8n_redis (redis_auth_token): setting it here makes
 #       checkov 3.4.7 drop the resource from the report, the opposite of what
 #       a toggle should do, so it stays at its default and is covered there.

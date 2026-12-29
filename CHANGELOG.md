@@ -309,10 +309,12 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   `n8n_extra_ca_pem`, `n8n_image_pull_secrets`), plus
   `n8n_metrics_enabled = true`, and fails if the pass does not reach
   `kubernetes_service_v1.n8n_main_metrics_lan[0]`,
-  `kubernetes_service_v1.cnpg_lan[0]`, `kubernetes_secret.n8n_ca_bundle`
-  and `kubernetes_service_account_v1.n8n`. checkov resolves a toggle-gated
-  resource differently from an always-on one, so a green default scan said
-  nothing reliable about what the toggles turn on; no new finding. The
+  `kubernetes_service_v1.cnpg_lan[0]` and `kubernetes_secret.n8n_ca_bundle`.
+  The ServiceAccount is not asserted because checkov 3.4.7 reports it
+  unindexed with and without its toggle, so its presence does not prove the
+  opt-in path was evaluated. checkov resolves a toggle-gated resource
+  differently from an always-on one, so a green default scan said nothing
+  reliable about what the toggles turn on; no new finding. The
   script also strips every `TF_VAR_*` from checkov's environment, since an
   exported one made upstream's checkov 3.3.20 ignore `--var-file`. Port of
   [terraform-aws-n8n#130](https://github.com/n8n-io/terraform-aws-n8n/pull/130)
