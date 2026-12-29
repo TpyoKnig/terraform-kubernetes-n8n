@@ -59,15 +59,19 @@ the certificate(s) to its built-in roots; it does not replace them.
   agent configured in the workflow or node that makes the call.
 - Credentials embedded in a proxy URL (`http://user:pass@proxy`) are stored in
   plaintext in Terraform state and the Helm release, like every other
-  `n8n_extra_env` value. Prefer a proxy that authenticates the cluster by
-  source address.
-- If `n8n_network_policy_enabled = true`, the chart's `NetworkPolicy` already
-  permits egress to port 443 from any destination, so a proxy listening on
+  `n8n_extra_env` value, and on chart 2.0 they also sit in the n8n ConfigMap,
+  readable by anyone who can read ConfigMaps in the namespace. Prefer a proxy
+  that authenticates the cluster by source address, or put the URL in a Secret
+  you own and pass it through `n8n_extra_env_from_secret`.
+- If `n8n_network_policy_enabled = true`, the module's egress allowlist
+  already permits port 443 to any destination, so a proxy listening on
   443 needs no change there; a proxy on another port needs
   `n8n_extra_helm_values` to add that port, since the module exposes no
   typed input for extra `NetworkPolicy` egress rules (see
   `docs/operations.md` → "Network policy" for what the rendered policy does
-  and does not cover).
+  and does not cover). Note that a `networkPolicy.egress` list in the overlay
+  replaces the module's list rather than adding to it, so it has to carry the
+  DNS, database and Redis rules too.
 
 ### Task runner sidecar
 

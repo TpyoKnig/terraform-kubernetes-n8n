@@ -56,6 +56,102 @@ brew uninstall helm
 brew install helm@3
 ```
 
+## `terraform apply`: `Provider produced inconsistent result` after fixing a failed n8n upgrade
+
+### Symptom
+
+An n8n upgrade failed, and the release was left `failed` (the default with
+`n8n_helm_atomic = false`). You fixed the cause and applied again. The apply
+ends with errors like the one below, on `.metadata.revision`,
+`.metadata.last_deployed` and `.values`:
+
+```text
+Error: Provider produced inconsistent result after apply
+
+When applying changes to helm_release.n8n, provider
+"provider[\"registry.terraform.io/hashicorp/helm\"]" produced an unexpected
+new value: .metadata.revision: was cty.NumberIntVal(3), but now
+cty.NumberIntVal(4).
+```
+
+### Cause
+
+`hashicorp/helm` 3.3.0, the version this module's lock files pin, plans the
+release's `metadata` (revision, last deployed time, values) as unchanged when
+the release in state is `failed`, then returns the new values after the
+upgrade. Terraform reports the mismatch as a provider bug, but the upgrade has
+gone through and Terraform saves the real values. This was reported against
+the AWS sibling of this module and follows from the provider; it has not been
+reproduced against this module's own release.
+
+It showed up when the fix put the configuration back to what the last good
+release had, for example restoring the previous image tag. A fix that also
+changed another value applied cleanly.
+
+### Fix
+
+Confirm the release is `deployed` and that Terraform sees nothing left to do:
+
+```bash
+helm history n8n -n <namespace>   # newest revision: deployed
+terraform plan                    # No changes
+```
+
+No further action is needed.
+
+## `terraform apply`: failed first install of n8n, then `cannot re-use a name that is still in use`
+
+### Symptom
+
+On a new deployment, the first `terraform apply` fails while installing the
+n8n release, typically on its readiness wait:
+
+```text
+Warning: Helm release created with warnings
+Helm release "n8n" was created but has a failed status. ...
+Error: Helm release error
+context deadline exceeded
+```
+
+The next `terraform apply` plans to create `helm_release.n8n` again and fails
+with `cannot re-use a name that is still in use`.
+
+### Cause
+
+`n8n_helm_atomic` defaults to `false`, so Helm keeps the failed release instead
+of uninstalling it. On `hashicorp/helm` 3.3.0, the version this module's lock
+files pin, a failed install is then not saved to Terraform state at all
+([hashicorp/terraform-provider-helm#1886](https://github.com/hashicorp/terraform-provider-helm/issues/1886)),
+so Terraform does not know the release exists. Provider 2.x saved it as tainted
+and replaced it on the next apply. Upgrades are not affected: the release is
+already in state. The Valkey release is still atomic, so a failed Valkey
+install does not leave this behind.
+
+Common first-install failures are slow node scale-up, a database that is not
+answering yet, and the startup migration race described under "First apply: a
+pod crashes on `relation ... already exists`" below.
+
+### Fix
+
+Confirm the release is the failed first install, with a single revision:
+
+```bash
+helm history n8n -n <namespace>
+```
+
+Then fix the cause, uninstall it, and apply again. A first install has no older
+n8n or data to protect:
+
+```bash
+helm uninstall n8n -n <namespace> --wait --timeout 5m
+terraform apply
+```
+
+To avoid this on a new deployment, set `n8n_helm_atomic = true` for the first
+apply: Helm then uninstalls a failed install itself and the next apply starts
+clean. Set it back to `false` before an upgrade that crosses a one-way database
+migration (see [docs/upgrading-n8n.md](./upgrading-n8n.md#failed-upgrades-no-longer-roll-back-by-themselves)).
+
 ## Smoke test reports `HTTP 000` after a recent destroy + re-apply
 
 ### Symptom
@@ -325,8 +421,10 @@ way.
 ### Cause
 
 An upgrade failed, Helm started rolling back, and that rollback did not finish,
-usually because the process was interrupted. Helm refuses to act on a release
-in a pending state, so every subsequent apply hits the same wall.
+usually because the process was interrupted. The rollback is automatic only with
+`n8n_helm_atomic = true`; with the default `false` it happens when you run
+`helm rollback` yourself. Helm refuses to act on a release in a pending state,
+so every subsequent apply hits the same wall.
 
 ### Fix
 
@@ -424,13 +522,14 @@ original worker keeps running at its configured `--concurrency`.
 
 `n8n_execution_concurrency_limit` is set above `-1` (or was left at this
 module's old default of `100` before the default changed, see CHANGELOG).
-n8n 2.49.6's `worker.ts` reads `N8N_CONCURRENCY_PRODUCTION_LIMIT` before the
-worker's own `--concurrency` flag, and uses the flag only when that env var
-is `-1`. Any other value overrides `n8n_worker_concurrency` with that same
-number on every worker independently, not as a shared pool-wide cap: each
-worker's own Bull consumer pulls jobs off the queue up to its own ceiling,
-with no coordination between workers. A high per-worker ceiling (100) lets
-whichever worker is already running absorb far more of a burst than
+n8n's `worker.ts` reads `N8N_CONCURRENCY_PRODUCTION_LIMIT` before the worker's
+own `--concurrency` flag, and uses the flag only when that env var is `-1`
+(checked against n8n 3.4.1; chart 2.0 delivers the limit to workers as that
+variable in `env.worker`). Any other value overrides `n8n_worker_concurrency`
+with that same number on every worker independently, not as a shared pool-wide
+cap: each worker's own Bull consumer pulls jobs off the queue up to its own
+ceiling, with no coordination between workers. A high per-worker ceiling (100)
+lets whichever worker is already running absorb far more of a burst than
 `n8n_worker_keda_jobs_per_replica` expects before queue depth ever crosses
 the threshold that would make KEDA add capacity worth using: by the time a
 new replica is `Running` and `Ready`, the one worker that was already
@@ -439,10 +538,11 @@ pulling jobs may have already claimed most or all of what arrived.
 ### Fix
 
 Set `n8n_execution_concurrency_limit = -1` (the module's current default) so
-each worker is bounded only by its own `n8n_worker_concurrency`, which is
-small enough (10 by default) that no single worker can absorb a large burst
-alone, and total pool capacity becomes `replicas x n8n_worker_concurrency`.
-See [operations.md → How worker concurrency and scale-out
+each worker is bounded only by its own concurrency, which is small enough (n8n's
+`10` by default, or `n8n_worker_concurrency` if you set it) that no single worker
+can absorb a large burst alone, and total pool capacity becomes
+`replicas x concurrency`. See
+[operations.md → How worker concurrency and scale-out
 interact](./operations.md#how-worker-concurrency-and-scale-out-interact).
 
 ## `terraform plan` fails with `Get "http://localhost/...": connect: connection refused`

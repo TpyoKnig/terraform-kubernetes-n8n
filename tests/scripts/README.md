@@ -7,7 +7,7 @@ Two manual verification scripts, plus three chart-bump tools that need no cluste
 | Script | Use it when |
 |---|---|
 | [`chart-values-diff.sh`](#chart-values-diff) | Considering a candidate `n8n_chart_version`, before moving its default. Diffs the pinned and candidate `values.yaml` text; run after the default moves, it reports nothing to diff. |
-| [`check-n8n-chart.sh`](#chart-render-check) | After temporarily moving `n8n_chart_version`'s default to the candidate. Renders this module's own values through the real chart and asserts the behaviors the module's code depends on; it has no candidate argument of its own, so it only ever sees whatever the default currently is. |
+| [`check-n8n-chart.sh`](#chart-render-check) | After temporarily moving `n8n_chart_version`'s default to the candidate, or against a local chart checkout (`N8N_CHART_DIR`). Renders this module's own values through the real chart, asserts the behaviors the module's code depends on, and measures the `[chart]`/`[module]` tags on the reserved env names; it has no candidate argument of its own, so it only ever sees whatever the default currently is. |
 | [`check-helm-chart-coverage.sh`](#chart-coverage-check) | After moving `n8n_chart_version`'s default. Fails if `docs/helm-chart-coverage.md` still claims the old version, or if the chart grew a top-level key the doc never mentions. |
 
 All three need only `helm` (the render check also needs `terraform`, `jq`, and `openssl`); none touches a cluster or credentials. `Taskfile.yml` wraps them as `task chart-diff CANDIDATE=<version>`, `task chart-check` and `task chart-coverage`.
@@ -15,10 +15,10 @@ All three need only `helm` (the render check also needs `terraform`, `jq`, and `
 ### Chart values diff
 
 ```bash
-tests/scripts/chart-values-diff.sh 1.18.0
+tests/scripts/chart-values-diff.sh 2.1.0
 ```
 
-Prints a text diff of `values.yaml` between the pinned `n8n_chart_version` and the candidate, via `helm show values`. Read it to decide whether a key this module sets moved, was renamed, or changed its default; it does not inspect this module's own values or templates, only the chart's documented defaults.
+Prints a text diff of `values.yaml` between the pinned `n8n_chart_version` and the candidate, via `helm show values`. Read it to decide whether a key this module sets moved, was renamed, or changed its default; it does not inspect this module's own values or templates, only the chart's documented defaults. For a chart still in review, with no released version to pull, set `N8N_CHART_DIR=/path/to/chart` and the candidate side is read from that checkout's `values.yaml` (the version argument is then only a label).
 
 ### Chart render check
 
@@ -27,15 +27,19 @@ task chart-check
 # or: terraform init -backend=false && tests/scripts/check-n8n-chart.sh
 ```
 
-`tests/defaults.tftest.hcl` runs against the mocked providers, so it can pin the *shape* of `local.k8s_values_final` at plan time, but `helm_release.values` is unknown under plan-time mocks (AGENTS.md) and the mocked suite never calls Helm. This script does: it reads this module's real chart pin and values tree via `terraform console` against an empty throwaway state, pulls that exact chart version, and runs `helm template` against it to check things only a real render can answer, for example:
+`tests/defaults.tftest.hcl` runs against the mocked providers, so it can pin the *shape* of `local.k8s_values_final` at plan time, but `helm_release.values` is unknown under plan-time mocks (AGENTS.md) and the mocked suite never calls Helm. This script does: it reads this module's real chart pin and values tree via `terraform console` against an empty throwaway state, pulls that exact chart version, and runs `helm template` against it to check things only a real render can answer.
 
-- whether `n8n_main_pdb_enabled = true` actually renders a `PodDisruptionBudget` against this module's single-replica main (chart 1.16.0 stopped doing that; earlier versions did);
-- which pods carry the task-runner sidecar in this module's always-on queue mode;
-- whether the worker Deployment's `spec.replicas` is still rendered once an autoscaler owns the count;
-- what an unset `n8n_image_tag` actually resolves to;
-- whether the chart's own webhook Ingress still routes every prefix this module advertises (`/mcp` included).
+Chart 2.0 delivers n8n's environment through ConfigMaps that the containers load with `envFrom` (one shared by main, worker and webhook processor, one per component, one for the task-runner sidecar) and keeps only Secret-backed values in a container's own `env` list. So the script decodes every manifest of a scenario into one JSON array and asserts against the ConfigMaps rather than against Deployment env lists. It renders two dozen scenarios, for example:
 
-Run it after temporarily moving `n8n_chart_version`'s default to the candidate being evaluated: it has no candidate argument of its own and always reads whatever the default currently is, so it cannot see a candidate until the default points at one. Commit or revert that temporary move based on the result. It is not in CI: like the checkov task, it needs tools CI does not guarantee (`helm`, network egress to pull the chart), and unlike `terraform test` it is not deterministic across chart releases by design, since its whole purpose is to catch when a chart release changes one of these behaviors.
+- the env model itself: no container gets one variable from two sources, and the shared, `n8n-worker` and `n8n-task-runner` ConfigMaps each carry what the module sent for them (concurrency limit, task timeout, proxy hops, Postgres TLS, `NODE_EXTRA_CA_CERTS`, the pruning cadence);
+- which pods carry the task-runner sidecar, that it loads only its own ConfigMap, and that the worker and the sidecar read the runner token from the module's `n8n-task-runner-token` Secret;
+- whether `n8n_main_pdb_enabled = true` renders a `PodDisruptionBudget` against this module's single-replica main (it must not);
+- whether the worker and webhook Deployments leave `spec.replicas` to the autoscaler that owns the count (the chart's CPU HPA, or a KEDA `ScaledObject` for workers), and that the chart renders no HPA of its own on the KEDA path;
+- what an unset `n8n_image_tag` resolves to, and the `N8N_WEBHOOK_URL` and `N8N_EDITOR_BASE_URL` the chart builds from `webhook.url` and `editor.url`;
+- whether the chart's own webhook Ingress still routes exactly `local.n8n_chart_routed_webhook_prefixes` (`/mcp` included);
+- the `[chart]`/`[module]` tag on every exact name in `local.n8n_managed_env_names` (`locals.tf`): each name is set in `env.shared` on top of the module's defaults and rendered, a name the chart refuses is `[chart]`, one it accepts is `[module]`. A wrong or missing tag fails the check, which is how that list stays honest across chart bumps.
+
+Run it after temporarily moving `n8n_chart_version`'s default to the candidate being evaluated: it has no candidate argument of its own and always reads whatever the default currently is, so it cannot see a candidate until the default points at one. Commit or revert that temporary move based on the result. Set `N8N_CHART_DIR=/path/to/chart` to render a local chart checkout instead, for a chart still in review (the pinned-appVersion assertion is skipped then), and `KEEP_TMP=1` to keep the rendered scenarios, one JSON file per scenario, for inspecting a failure. It is not in CI: like the checkov task, it needs tools CI does not guarantee (`helm`, network egress to pull the chart), and unlike `terraform test` it is not deterministic across chart releases by design, since its whole purpose is to catch when a chart release changes one of these behaviors.
 It exits non-zero if any assertion fails, after printing every `PASS`/`FAIL` line rather than stopping at the first one, so one run tells you everything a bump needs to look at.
 
 ### Chart coverage check
@@ -44,7 +48,7 @@ It exits non-zero if any assertion fails, after printing every `PASS`/`FAIL` lin
 tests/scripts/check-helm-chart-coverage.sh
 ```
 
-A stale-doc tripwire for `docs/helm-chart-coverage.md`, not a content auditor. It checks two things only: the doc's "Measured against chart **X**" line matches `n8n_chart_version`'s default, and every top-level key in that chart version's `values.yaml` appears somewhere in the doc's coverage table or its "Not currently configurable" list. It cannot tell you a row's *description* is still accurate, only that the version claim isn't stale and that the chart hasn't grown a whole new section nobody has looked at yet.
+A stale-doc tripwire for `docs/helm-chart-coverage.md`, not a content auditor. It checks two things only: the doc's "Measured against chart **X**" line matches `n8n_chart_version`'s default, and every top-level key in that chart version's `values.yaml` appears somewhere in the doc's coverage table or its "Not currently configurable" list. It cannot tell you a row's *description* is still accurate, only that the version claim isn't stale and that the chart hasn't grown a whole new section nobody has looked at yet. With `N8N_CHART_DIR=/path/to/chart` it checks against a local chart checkout instead: the doc's version line must then match that chart's own `Chart.yaml`, and its `values.yaml` is read directly.
 
 ## Two manual, post-deployment scripts
 
@@ -57,7 +61,7 @@ Neither runs in CI: both need a live cluster, which a pull request check cannot 
 
 ## Smoke test
 
-Post-deployment smoke test for `terraform-kubernetes-n8n`. Verifies the deployment is healthy end to end: pod health, queue mode, KEDA, HTTPS, API, and a full webhook → worker execution.
+Post-deployment smoke test for `terraform-kubernetes-n8n`. Verifies the deployment is healthy end to end: pod health, queue mode, KEDA, HTTPS, API, and a full webhook → worker execution, with JavaScript and Python Code nodes when the workers carry the task runner sidecar.
 
 ### What it covers
 
@@ -68,12 +72,12 @@ Post-deployment smoke test for `terraform-kubernetes-n8n`. Verifies the deployme
 | Main / worker / webhook-processor pod health | Each deployment is at the expected ready replica count |
 | Task runner sidecar (workers) | Runner sidecar is present on worker pods and connected to the broker |
 | Single-main topology | one `n8n-main` replica, no `N8N_MULTI_MAIN_*` or `N8N_LICENSE_*` in the pod environment |
-| Autoscalers | KEDA `ScaledObject` (workers, queue-depth) and HPAs (main, webhook-processor) |
+| Autoscalers | KEDA `ScaledObject` (workers, queue-depth) or the chart's CPU HPA, the webhook-processor HPA (the chart's off the KEDA path, the module's `n8n-webhook-processor-supplementary` on it), and no main HPA |
 | Redis connectivity | Worker pods see `QUEUE_BULL_REDIS_HOST` and queue-related log activity |
 | HTTPS reachability | `/healthz` returns HTTP 200 over the Ingress hostname |
 | HTTP → HTTPS redirect | Port 80 redirects to HTTPS |
 | API connectivity (if API key set) | `/api/v1/workflows` responds with 200 |
-| Workflow execution (if API key set) | Creates a webhook → set workflow, fires it, confirms success, deletes it |
+| Workflow execution (if API key set) | Creates a webhook → set workflow with a JS Code node when the workers carry the runner sidecar and a Python Code node when its launcher config lists a python runner, fires it, confirms success, deletes it. The Code nodes prove the runner reached the task broker with the module's token |
 | Worker scaling (opt-in) | Queues CPU-burning executions and confirms workers scale up |
 
 ### Quick start
@@ -133,6 +137,7 @@ All settings can be overridden via environment variables or a `.env` file.
 | `LOAD_JOB_DURATION_SECS` | `10` | CPU burn per worker job (seconds) |
 | `SCALE_WAIT_SECS` | `180` | Seconds to wait for the autoscaler to react |
 | `SMOKE_RESOLVE_IP` | - | Route every request to this address instead of resolving the hostname |
+| `SMOKE_SKIP_PYTHON` | `false` | Set to `true` to leave the Python Code node out of the execution test, for a task runner image without Python. Otherwise it runs whenever the workers have a runner sidecar whose launcher config lists a python runner |
 
 **Priority:** `.env` values → environment variables → Terraform outputs → built-in defaults.
 

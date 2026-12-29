@@ -98,7 +98,7 @@ run "binary_storage_is_database_without_a_shared_volume" {
 # shared_storage_class through n8n_binary_data_mode to the output, and only
 # that: the rendered environment is not assertable here, because helm_release
 # values resolve to (known after apply) under the mocked providers. The module's
-# own suite asserts what reaches config.extraEnv.
+# own suite asserts what reaches env.shared.
 run "binary_storage_is_filesystem_with_a_shared_volume" {
   command = plan
 

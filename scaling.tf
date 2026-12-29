@@ -227,36 +227,43 @@ check "webhook_resources_sized_for_reinstall_missing_packages" {
   }
 }
 
-# ── Webhook-processor HPA the chart declines to render ────────────────────────
-# The chart gates its own webhook HPA on `not .Values.keda.enabled`
-# (templates/hpa-webhook-processor.yaml), on the assumption that turning KEDA on
-# means every pool moves to a ScaledObject. It does not: the chart's webhook
-# ScaledObject additionally needs `keda.webhookProcessor.enabled`, which
-# defaults to false, and this module deliberately leaves it there: queue depth
-# is the wrong signal for webhook processors. They are an HTTP ingest tier, and
-# the Bull queue they write into is drained by workers, so a deep queue means
-# "add workers", never "add webhook receivers". Sizing the ingest tier on it
-# would scale up the pods that are keeping up and leave the ones that are not.
+# ── Webhook-processor HPA the chart is told not to render ─────────────────────
+# On the KEDA path the module creates the webhook HPA itself and switches the
+# chart's off (hpa.webhookProcessor.enabled, locals.tf k8s_values_hpa). The
+# reason has changed between chart lines. Chart 1.x gated its own webhook HPA
+# on `not .Values.keda.enabled` (templates/hpa-webhook-processor.yaml), on the
+# assumption that turning KEDA on means every pool moves to a ScaledObject, so
+# attesting KEDA left the webhook processors with no autoscaler at all. Chart
+# 2.0 gates it on `not kedaScalerEnabled` instead, which is true only where KEDA
+# really scales the webhook processors: the chart's webhook ScaledObject needs
+# `keda.webhookProcessor.enabled`, which defaults to false, and this module
+# deliberately leaves it there. Queue depth is the wrong signal for webhook
+# processors: they are an HTTP ingest tier, and the Bull queue they write into
+# is drained by workers, so a deep queue means "add workers", never "add
+# webhook receivers". Sizing the ingest tier on it would scale up the pods that
+# are keeping up and leave the ones that are not. So chart 2.0 would render its
+# own CPU HPA beside this one, two controllers on one Deployment, unless the
+# module turns it off, which k8s_values_hpa does while k8s_keda_installed.
 #
-# So attesting KEDA suppressed the CPU HPA and put nothing in its place: webhook
-# processors sat pinned at their replica count while n8n_webhook_hpa_* were
-# silently ignored, and the capacity check went on counting a ceiling the pool
-# could not reach. Found on a live cluster; the values-level tests could not see
+# Why this resource exists at all rather than leaving the chart's HPA on both
+# paths: the chart's HPA template has no behavior block, so
+# n8n_webhook_hpa_scale_up_stabilization_window_seconds has no way into it
+# (chart 2.0's schema rejects the key, and chart 1.x ignored it silently).
+# Found on a live cluster in the 1.x era; the values-level tests could not see
 # it, because the values were right and the chart's own condition was the
 # problem. Same shape as kubernetes_ingress_v1.n8n_mcp: render what the chart
 # will not.
 #
-# Only created on the KEDA path. Off it, the chart's own HPA is correct and two
+# Only created on the KEDA path. Off it, the chart's own HPA is the one and two
 # controllers on one Deployment would fight over the replica count.
 #
 # Also gated on n8n_webhook_hpa_enabled, which is the input's whole documented
-# purpose: "bring your own autoscaling policy". Off the KEDA path that worked,
-# because the input feeds the chart's hpa.webhookProcessor.enabled and the
-# chart honours it. On the KEDA path the chart ignores that value (its own
-# template is gated on `not keda.enabled`) and this resource was ungated, so
-# turning the input off removed nothing and a caller who attached their own
-# VPA or custom-metrics HPA got it fighting this one over the same Deployment,
-# which is the dual-ownership the KEDA branch is otherwise careful to avoid.
+# purpose: "bring your own autoscaling policy". Off the KEDA path the input
+# feeds the chart's hpa.webhookProcessor.enabled and the chart honours it; on
+# the KEDA path the same input gates this resource, so turning it off removes
+# the module's HPA, and a caller who attached their own VPA or custom-metrics
+# HPA does not get it fighting this one over the same Deployment, which is the
+# dual-ownership the KEDA branch is otherwise careful to avoid.
 resource "kubernetes_horizontal_pod_autoscaler_v2" "n8n_webhook_processor" {
   count = var.k8s_keda_installed && var.n8n_webhook_hpa_enabled ? 1 : 0
 

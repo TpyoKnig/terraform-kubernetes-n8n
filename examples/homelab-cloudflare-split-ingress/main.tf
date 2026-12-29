@@ -31,13 +31,14 @@ module "n8n" {
   # Ingresses point at; it just stops rendering the chart's single-host pair.
   create_ingress = false
 
-  # What n8n hands out as the address to POST to. Without it, n8n builds webhook
-  # URLs from N8N_HOST, which is the editor hostname here: every generated URL
-  # would name a host that serves the editor and refuses production webhooks.
+  # What n8n hands out as the address to POST to (N8N_WEBHOOK_URL). Without it
+  # the module advertises the editor hostname here: every generated URL would
+  # name a host that serves the editor and refuses production webhooks.
   # Nothing errors, the URLs are simply wrong, and only the caller finds out.
   n8n_webhook_url = "https://${var.webhook_host}"
 
-  # N8N_HOST, and the hostname n8n treats as canonical for the editor.
+  # The hostname n8n treats as canonical for the editor (N8N_EDITOR_BASE_URL,
+  # so also the OAuth2 callback address).
   # k8s_ingress_host is deliberately not set: every consumer of it is gated
   # on create_ingress, and the one that is not, the webhook URL fallback, is
   # overridden by n8n_webhook_url above. Setting it here would read as

@@ -77,13 +77,21 @@ condition.
 `n8n_worker_concurrency` is a per-process ceiling: each worker's own Bull
 consumer independently pulls up to that many concurrent jobs off the shared
 queue, so total pool capacity is `replicas x n8n_worker_concurrency`, scaling
-with however many workers KEDA has running. It takes effect only while
-`n8n_execution_concurrency_limit` stays at its default of `-1`; any other
-value renders `N8N_CONCURRENCY_PRODUCTION_LIMIT` and overrides
-`n8n_worker_concurrency` with that number on every worker independently (n8n
-2.49.6's `worker.ts`), so it is still a per-worker ceiling, not a shared
+with however many workers KEDA has running. It defaults to `null`, which omits
+the worker's `--concurrency` flag (the chart's `queueMode.workerConcurrency`)
+so n8n applies its own `10`; set a number to override that. The flag takes
+effect only while `n8n_execution_concurrency_limit` stays at its default of
+`-1`. Any other value reaches the workers as `N8N_CONCURRENCY_PRODUCTION_LIMIT`
+in the chart's `env.worker` map, and n8n's `worker.ts` reads that variable
+before the flag, so it replaces the flag's value on every worker independently
+(checked against n8n 3.4.1). It is still a per-worker ceiling, not a shared
 pool-wide one, and total capacity becomes `replicas x
-n8n_execution_concurrency_limit` instead.
+n8n_execution_concurrency_limit` instead. Chart 2.0 fails the Helm render when
+both the flag and the variable reach a worker, because n8n then ignores the
+flag, so the module rejects setting `n8n_worker_concurrency` together with a
+non-`-1` `n8n_execution_concurrency_limit` at plan time: choose one. Chart 2.0
+removed `executions.concurrency.productionLimit`, which is why the limit moved
+from a chart value to an env var.
 
 A high per-worker ceiling is the trap, not a pool-wide cap: Bull's own job
 pull is greedy and has no cross-worker coordination, so whichever worker is
@@ -92,10 +100,10 @@ ceiling before KEDA has scaled anything. At this module's old default of
 `100`, a single already-running worker could absorb an entire burst well
 under 100 jobs by itself, queue depth never crossed
 `n8n_worker_keda_jobs_per_replica`, and replicas KEDA added afterward found
-nothing left to pull. At the current default (`n8n_worker_concurrency`, 10),
-the same worker can only take 10 at a time, so a large burst keeps
-`bull:jobs:wait` elevated long enough for KEDA to add replicas, each of
-which also takes up to 10 and so actually shares the load.
+nothing left to pull. At the current default (n8n's own `10`), the same worker
+can only take 10 at a time, so a large burst keeps `bull:jobs:wait` elevated
+long enough for KEDA to add replicas, each of which also takes up to 10 and so
+actually shares the load.
 
 Scale-down is governed by Kubernetes' own HPA stabilization window, 300
 seconds by default, not by the `ScaledObject`'s `cooldownPeriod`:
@@ -190,11 +198,21 @@ The module refuses `n8n_binary_data_mode = "filesystem"` unless a writable
 check that turns the silent version of this mistake into a plan error. Getting
 it wrong used to cost an execution's payloads and say nothing.
 
+Chart 2.0 has a check of its own for the same mistake, and it cannot be
+satisfied from inside the chart: it refuses `N8N_DEFAULT_BINARY_DATA_MODE =
+filesystem` as a literal in any env map in queue mode, because it cannot tell
+that the pods share a disk. The module has already checked that, so it delivers
+the mode as a `configMapKeyRef` in `env.shared` to a ConfigMap it creates for
+the purpose, `n8n-binary-data` (`kubernetes_config_map_v1.n8n_binary_data`),
+which exists only in this mode. `N8N_STORAGE_PATH` stays a literal. If you see
+`CreateContainerConfigError` on every n8n pod right after switching modes, check
+that the ConfigMap exists.
+
 These were two hand-written `n8n_extra_env` entries before the inputs existed.
 Both names are reserved now, against `n8n_extra_env` and
 `n8n_extra_env_from_secret` alike, and a plan that sets either is refused with a
 message naming the input to use instead. Leaving them open meant the mode had
-two doors and only one was checked: filesystem mode set through `extraEnv`
+two doors and only one was checked: filesystem mode set through `n8n_extra_env`
 skipped the shared-mount validation, skipped `N8N_STORAGE_PATH`, and still had
 `backing_services.binary_storage` report `filesystem` while the pods wrote to
 per-pod local disk. Migrating is two lines, and the inputs are what the output
@@ -278,12 +296,14 @@ one DNS zone will simply fail to issue for a name outside it, at the
 
 ## Webhook URLs
 
-n8n advertises webhook URLs from `WEBHOOK_URL`, and the module sets it through
-the chart's own `webhook.url` value, which the chart renders into its ConfigMap
-for every pod type. (On a split ingress the chart's value is deliberately
-emptied and the module carries both `WEBHOOK_URL` and `N8N_EDITOR_BASE_URL`
-through `config.extraEnv` instead.) It is never in the Secret that carries
-`N8N_HOST`: the chart reads only four specific keys from that.
+n8n advertises webhook URLs from `N8N_WEBHOOK_URL`, and builds every other
+absolute URL (above all the OAuth2 redirect URI) from `N8N_EDITOR_BASE_URL`. The
+module sets both through the chart's own `webhook.url` and `editor.url` values,
+always, which chart 2.0 renders into its shared ConfigMap for every pod type.
+The two differ on a split ingress, where webhooks are advertised on another
+host from the editor. Neither is in the Secret that carries the encryption key:
+chart 2.0 reads only `N8N_ENCRYPTION_KEY` from it, and nothing reads `N8N_HOST`
+or `N8N_PROTOCOL` at all.
 
 By default it is `https://` against the ingress host. Set `n8n_webhook_url` to
 override it, which is what a split-ingress topology needs: the editor lives on
@@ -600,8 +620,10 @@ Longhorn. These are observations of one cluster, not guarantees.
 pods. Off by default.
 
 Read what it actually is before turning it on, because the name promises more
-than it delivers. Every egress rule the chart writes targets `to: []`, meaning
-all destinations, and the rules differ only by port. It is a port allowlist:
+than it delivers. Chart 2.0 renders `networkPolicy.egress` as given and, left
+empty, allows all egress, so the allowlist below is the module's own: it sends
+the same four rules chart 1.x always wrote. Every egress rule targets all
+destinations, and the rules differ only by port. It is a port allowlist:
 
 | Direction | Allowed |
 | --- | --- |
@@ -618,7 +640,7 @@ port outside that allowlist removes most of the reachable surface.
 What it does not buy is segmentation. Every port in the allowlist stays open to
 every destination: anything answering on 443 is reachable, the Kubernetes API
 included, and so is any host answering on the port you configured for the
-database or for Redis — a LAN Postgres on 5432, for instance.
+database or for Redis, a LAN Postgres on 5432, for instance.
 
 If you need policy written against real destinations, write a
 `CiliumNetworkPolicy` (or equivalent) against the `app.kubernetes.io/name: n8n`

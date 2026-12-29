@@ -64,6 +64,7 @@
 # Usage: tests/scripts/check-webhook-routes.sh
 # Requires: curl. No terraform, no helm, no cluster, no credentials.
 
+# shellcheck disable=SC2016 # the backticks in re_route and the literal ${ in the template scan are text being matched, not expansions
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

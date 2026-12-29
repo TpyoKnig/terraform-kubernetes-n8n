@@ -18,10 +18,11 @@ from 2.31.6 and present in 2.34.6, for example.
 
 Nothing warns you about this. Set a variable the running build does not read
 and n8n starts normally, the feature simply never appears, and the version is
-not named anywhere in the logs as the reason. Pin `n8n_image_tag` to a known
-version rather than leaving the chart on its floating `stable` tag, so which
-build you are on is a decision instead of a property of whichever node the pod
-last started on.
+not named anywhere in the logs as the reason. The module's default
+`n8n_image_tag` (3.4.1) is well above that floor; the exposure is a caller who
+pins an older tag, or sets `n8n_image_tag = null`, which hands the choice to
+the pinned chart's own appVersion. Pin it to a known version either way, so
+which build you are on is a decision instead of a property of the chart bump.
 
 To check a specific build for yourself, rather than trusting any table
 including this one:
@@ -120,12 +121,13 @@ module "n8n" {
 }
 ```
 
-Both inputs append to the chart's `config.extraEnv`. Do not reach for
-`n8n_extra_helm_values` to set that list instead: Helm coalesces maps across
-values documents but replaces lists, so an overlay setting `config.extraEnv`
-substitutes its own for the module's entire one, taking `N8N_ENCRYPTION_KEY`
-and every connection variable with it. The release installs cleanly and the
-pods come up misconfigured.
+Both inputs land in the chart's `env.shared` map, which the chart renders into a
+ConfigMap every n8n container loads (a `secretKeyRef` entry goes into the
+container's own env list instead, so only that one key of the Secret is read).
+Do not reach for `n8n_extra_helm_values` to set `config.extraEnv`: chart 2.0
+retired that list, and the module rejects the key at plan time. To change one
+variable by hand, set it under `env.shared` in the overlay; Helm merges maps, so
+the rest of the module's environment stays.
 
 A `secret_name` or `secret_key` that does not exist does not fail the apply.
 Kubernetes resolves the reference when the container starts, long after Helm

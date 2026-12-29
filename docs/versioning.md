@@ -31,8 +31,8 @@ about any of them.
 | `cloudflare` provider constraint | `examples/homelab-cloudflare/versions.tf`, `examples/homelab-cloudflare-split-ingress/versions.tf` | Verification-required |
 | `godaddy-dns` (`veksh/godaddy-dns`) provider constraint | `examples/homelab-godaddy/versions.tf` | Patch-safe |
 | `required_version` (Terraform CLI floor) | 10 `versions.tf` files: root, every `examples/*`, both `modules/*` | Verification-required. Must stay equal to CI's `TF_VERSION` and `TF_FLOOR_VERSION` pins' floor and match across all ten files; see AGENTS.md ("The floor is `>= 1.11`") for the load-bearing reasons it moved from `>= 1.9`, and `tests/scripts/check-terraform-floor.sh` for the check that enforces it |
-| `n8n_chart_version` default | `variables.tf` | Minor-required |
-| `n8n_image_tag` default | `variables.tf` | Minor-required (it is the n8n *application* version, independent of the chart; see `docs/helm-chart-coverage.md`) |
+| `n8n_chart_version` default | `variables.tf` | Minor-required. The variable also enforces a floor: chart major `2` or higher, and not a `2.0.0-rc.N` candidate (see "Chart 2.0 pins" below) |
+| `n8n_image_tag` default | `variables.tf` | Minor-required (it is the n8n *application* version, independent of the chart; see `docs/helm-chart-coverage.md`). While the chart is `2.x` it must read as n8n 3.x or be null, enforced by a precondition on `helm_release.n8n` |
 | `valkey_chart_version` default | `variables.tf` | Minor-required |
 | `cnpg_postgres_image_tag` default | `variables.tf` | Not a pin to bump: `"18-minimal-trixie"` is a floating major tag by design (the variable's own description), and `ghcr.io/cloudnative-pg/postgresql` republishes it against the newest `18.x` minor on every image build. See "What this policy deliberately does not force" |
 | `TF_VERSION`, `TF_FLOOR_VERSION`, `TFLINT_VERSION`, `CHECKOV_VERSION`, `TERRAFORM_DOCS_VERSION` | `.github/workflows/terraform-tests.yml` | Verification-required (`CHECKOV_VERSION` doubles as the pin `tests/scripts/check-checkov.sh` enforces locally; `TF_FLOOR_VERSION` doubles as the pin `tests/scripts/check-terraform-floor.sh` enforces against every `required_version` above) |
@@ -81,6 +81,43 @@ check first whether the provider supports a `moved` block across any
 affected rename before renaming the resource type in source, the same
 caution `terraform-aws-n8n/AGENTS.md` documents for its own
 unversioned-to-`_v1` Kubernetes resource history.
+
+## Chart 2.0 pins
+
+Chart `2.0.0` is the first chart this module's values target without a
+compatibility path, so three coupled pins are checked rather than left to
+convention:
+
+- **`n8n_chart_version` must be chart major `2` or higher.** The module sends
+  chart 2.0's `env.shared`, `env.worker` and `env.taskRunner` maps, which a
+  chart `1.x` ignores (it renders its own pre-2.0 `config.extraEnv`), so n8n
+  would start with no database, Redis or encryption key. The `2.0.0-rc.N`
+  candidates are rejected too: both ship an n8n `2.x` appVersion whose main
+  cannot start under the task runner settings the module sends.
+- **`n8n_image_tag` must be an n8n `3.x` version, or null, while the chart is
+  `2.x`.** Chart `2.0.0` sets `N8N_RUNNERS_MODE=external` on main, gives main
+  no runner token and no longer sets `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS`,
+  which is the n8n 3.x setup. A precondition on `helm_release.n8n` fails the
+  plan for a tag that reads as a version below 3.0 (or, for a custom image
+  whose tag carries no version, for an `n8n_task_runner_image_tag` below 3.0).
+  The rule is scoped to chart major `2`: a later major sets its own n8n floor,
+  which this module cannot know.
+- **The chart's `values.schema.json` rejects unknown keys.** A chart bump
+  therefore needs a render of the module's own values through the candidate,
+  not only a `values.yaml` diff: `task chart-check`
+  (`tests/scripts/check-n8n-chart.sh`) does that. A minor chart release can
+  retire a key the module sends and fail the apply, where chart `1.x` ignored
+  it.
+
+The reserved names in `local.n8n_managed_env_names` carry a `[chart]` tag when
+chart `2.0.0` also fails the render on the name, and a `[module]` tag when only
+the module's plan-time guard does. Re-check the tags on a chart bump: set the
+name in `env.shared` on module defaults and run `helm template` against the
+candidate; a failure means `[chart]`.
+
+Upgrading an existing deployment across this boundary moves n8n from 2.x to 3.x
+in one step, which is one-way. See
+[Upgrading n8n](./upgrading-n8n.md#chart-1210-to-200-n8n-2496-to-341).
 
 ## What this policy deliberately does not force
 

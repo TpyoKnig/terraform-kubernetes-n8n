@@ -191,11 +191,14 @@ run "proxy_hops_is_raisable_for_a_tunnel_or_cdn" {
     proxy_hops = 2
   }
 
-  # The module exposes no output carrying extraEnv, so this cannot assert on
-  # the rendered value. What it does prove is that 2 survives validation and
-  # the tostring() conversion into n8n_extra_env: a plan that reaches
-  # completion here is the pass condition. The value was hardcoded to "1"
-  # until a Cloudflare Tunnel deployment needed 2 and had no way to say so.
+  # The module exposes no output carrying its env maps, so this cannot assert
+  # on the rendered value. What it does prove is that 2 survives validation and
+  # the tostring() conversion into n8n_proxy_hops: a plan that reaches
+  # completion here is the pass condition. This example routes through its own
+  # Ingresses (create_ingress = false), so the module carries the value to every
+  # pod in env.shared; its own suite asserts that placement. The value was
+  # hardcoded to "1" until a Cloudflare Tunnel deployment needed 2 and had no
+  # way to say so.
   assert {
     condition     = var.proxy_hops == 2
     error_message = "proxy_hops should accept 2; got ${var.proxy_hops}."

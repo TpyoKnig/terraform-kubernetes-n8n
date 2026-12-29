@@ -278,26 +278,28 @@ run "kubernetes_ingress_serves_every_configured_domain" {
   # names are routed to the webhook processors as well as the mains without a
   # second host list.
   assert {
-    condition     = local.k8s_values_ingress.ingress.webhookProcessor.tls[0].hosts == local.k8s_ingress_hosts
+    condition     = local.k8s_values_ingress.ingress.webhook.tls[0].hosts == local.k8s_ingress_hosts
     error_message = "The webhook Ingress must carry the same TLS host list as the main one."
   }
 
-  # The chart takes only enabled/className/annotations/tls here and hardcodes
-  # the five webhook path prefixes itself. Passing hosts or paths looks like
-  # configuration and is silently discarded, which is how only /webhook ended up
-  # routed while the block appeared to name it.
+  # Chart 2.0 renamed ingress.webhookProcessor to ingress.webhook and gave it no
+  # `enabled` of its own: the module sends className, annotations and tls, and
+  # the chart hardcodes the five webhook path prefixes itself. Passing hosts or
+  # paths looks like configuration and is silently discarded, which is how only
+  # /webhook ended up routed while the block appeared to name it. The exact key
+  # set is asserted so no retired key creeps back.
   assert {
-    condition     = !contains(keys(local.k8s_values_ingress.ingress.webhookProcessor), "paths") && !contains(keys(local.k8s_values_ingress.ingress.webhookProcessor), "hosts")
-    error_message = "The webhookProcessor values block must not carry hosts or paths keys: the chart ignores both."
+    condition     = sort(keys(local.k8s_values_ingress.ingress.webhook)) == tolist(["annotations", "className", "tls"])
+    error_message = "The ingress.webhook block must carry exactly className, annotations and tls: the chart ignores hosts and paths for it, and chart 2.0 has no enabled key there."
   }
 }
 
-# N8N_WEBHOOK_URL sits in kubernetes_secret.n8n, but the chart wires only
-# four keys from secretRefs.existingSecret, so on this backend it was never
-# read. n8n then built webhook URLs from N8N_PROTOCOL + N8N_HOST - and
+# N8N_WEBHOOK_URL once sat in kubernetes_secret.n8n, which the chart never read
+# it from, so n8n built webhook URLs from N8N_PROTOCOL + N8N_HOST - and
 # N8N_PROTOCOL is "http", because TLS terminates at the ingress. Every
 # advertised URL was http:// for an https:// endpoint, and n8n_webhook_url
-# did nothing at all.
+# did nothing at all. Chart 2.0 reads neither name any more: webhook.url and
+# editor.url are the only doors, and the module always sets both.
 run "webhook_url_reaches_the_pods_on_the_kubernetes_backend" {
   command = plan
 
@@ -321,13 +323,20 @@ run "webhook_url_reaches_the_pods_on_the_kubernetes_backend" {
     error_message = "On a single host the OAuth callback URL must follow the ingress host; got ${output.n8n_oauth_callback_url}."
   }
 
-  # Through the chart's typed key, never as a second config.extraEnv entry: the
-  # chart already emits N8N_WEBHOOK_URL from its own ConfigMap, and two entries
-  # of one name in a container's env list fail the strategic merge patch on
-  # every later helm upgrade.
   assert {
-    condition     = !contains([for e in local.k8s_values_config.config.extraEnv : e.name], "N8N_WEBHOOK_URL")
-    error_message = "N8N_WEBHOOK_URL must not also be appended to config.extraEnv; the duplicate breaks helm upgrade."
+    condition     = local.k8s_values_editor.editor.url == "https://n8n.test.example.com"
+    error_message = "editor.url must always be set, or n8n has no editor base URL to build the OAuth redirect from: chart 2.0 no longer reads N8N_HOST or N8N_PROTOCOL."
+  }
+
+  # Through the chart's typed keys, never as an env entry: the chart computes
+  # N8N_WEBHOOK_URL and N8N_EDITOR_BASE_URL from webhook.url and editor.url, and
+  # fails the render when an env map names either.
+  assert {
+    condition = nonsensitive(!anytrue([
+      for name in ["N8N_WEBHOOK_URL", "N8N_EDITOR_BASE_URL"] :
+      contains(keys(local.n8n_env_shared), name) || contains(keys(local.n8n_env_worker), name) || contains(keys(local.n8n_env_task_runner), name)
+    ]))
+    error_message = "N8N_WEBHOOK_URL and N8N_EDITOR_BASE_URL must not appear in any env map: chart 2.0 fails the render on the duplicate."
   }
 }
 
@@ -352,7 +361,7 @@ run "the_encryption_key_secret_ref_reaches_the_chart" {
 
   assert {
     condition     = length(kubernetes_secret.n8n) == 0
-    error_message = "The module Secret must not be created when the caller supplies their own: the chart reads all four keys from one Secret, and two Secrets means one of them is dead."
+    error_message = "The module Secret must not be created when the caller supplies their own: the chart reads N8N_ENCRYPTION_KEY from one Secret, and two Secrets means one of them is dead."
   }
 
   assert {
@@ -403,35 +412,26 @@ run "webhook_url_can_name_a_different_host_than_the_editor" {
     n8n_webhook_url = "https://hooks.test.example.com"
   }
 
-  # webhook.url is deliberately emptied on this path, which is the opposite of
-  # what the single-host run above asserts. Chart 1.16.0's configmap.yaml
-  # falls back to webhook.url for N8N_EDITOR_BASE_URL when it has no editor.url
-  # (this module never sets it) and no ingress host to read, so leaving
-  # webhook.url set labels the editor with the webhook hostname and every
-  # OAuth2 redirect URI 404s. Emptying it suppresses both chart keys
-  # (N8N_WEBHOOK_URL and N8N_EDITOR_BASE_URL) and both configMapKeyRef
-  # entries, so the module can set them from extraEnv without the duplicate
-  # that breaks helm upgrade.
+  # Both URL values are always set, one apiece, which is what keeps the OAuth
+  # redirect URI on the editor host on a split ingress: a split ingress routes
+  # only the webhook prefixes to the webhook host, and the webhook processor
+  # serves no /rest routes even when reached. Chart 1.x needed webhook.url
+  # emptied, and both URLs carried back through extraEnv, to get there; chart 2.0
+  # takes editor.url as a key of its own, so nothing is emptied.
   assert {
-    condition     = local.k8s_values_webhook.webhook.url == ""
-    error_message = "On a split ingress the chart's webhook.url must be empty so it renders neither URL key."
-  }
-
-  assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "N8N_WEBHOOK_URL=https://hooks.test.example.com",
-    )
-    error_message = "Emptying webhook.url drops the chart's N8N_WEBHOOK_URL, so extraEnv must carry it back."
+    condition     = local.k8s_values_webhook.webhook.url == "https://hooks.test.example.com"
+    error_message = "webhook.url must carry the advertised webhook host on a split ingress."
   }
 
   # The regression this whole path exists for.
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "N8N_EDITOR_BASE_URL=https://n8n.test.example.com",
-    )
-    error_message = "N8N_EDITOR_BASE_URL must name the editor host, not the webhook host."
+    condition     = local.k8s_values_editor.editor.url == "https://n8n.test.example.com"
+    error_message = "editor.url must name the editor host, not the webhook host."
+  }
+
+  assert {
+    condition     = nonsensitive(!anytrue([for name in ["N8N_WEBHOOK_URL", "N8N_EDITOR_BASE_URL"] : contains(keys(local.n8n_env_shared), name)]))
+    error_message = "A split ingress must not carry either URL through env.shared: chart 2.0 renders both from webhook.url and editor.url and fails on the duplicate."
   }
 
   # Asserted on the output as well as the local, because the split-hostname
@@ -479,10 +479,7 @@ run "the_editor_base_url_ignores_k8s_ingress_host_when_no_ingress_is_created" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "N8N_EDITOR_BASE_URL=https://n8n.test.example.com",
-    )
+    condition     = local.k8s_values_editor.editor.url == "https://n8n.test.example.com"
     error_message = "With create_ingress = false the editor base URL must come from n8n_domain, not k8s_ingress_host."
   }
 }
@@ -517,8 +514,8 @@ run "the_webhook_url_output_follows_the_routed_host_not_N8N_HOST" {
   }
 
   # WEBHOOK_URL falls back to the hostname the Ingress actually routes, because
-  # that is the name an external caller can reach. n8n_url reports N8N_HOST,
-  # which is n8n_domain. Asserted rather than left implied: the output's first
+  # that is the name an external caller can reach. n8n_url reports n8n_domain,
+  # the editor's own name. Asserted rather than left implied: the output's first
   # description claimed the two were equal until n8n_webhook_url was set, which
   # is true only while k8s_ingress_host is unset.
   assert {
@@ -528,7 +525,7 @@ run "the_webhook_url_output_follows_the_routed_host_not_N8N_HOST" {
 
   assert {
     condition     = output.n8n_url == "https://canonical.test.example.com"
-    error_message = "n8n_url must report n8n_domain (N8N_HOST); got ${output.n8n_url}."
+    error_message = "n8n_url must report n8n_domain; got ${output.n8n_url}."
   }
 }
 
@@ -617,7 +614,7 @@ run "k8s_ingress_host_empty_string_still_falls_back" {
 }
 
 # n8n_domain itself normalizes the same way when no k8s_ingress_host override
-# is set, since it is what N8N_HOST, the editor/webhook URL fallbacks and the
+# is set, since it is what the core Secret's N8N_HOST, the editor/webhook URL fallbacks and the
 # TLS secret name all fall back to.
 run "a_mixed_case_n8n_domain_normalizes_everywhere_it_is_used" {
   command = plan
@@ -636,12 +633,17 @@ run "a_mixed_case_n8n_domain_normalizes_everywhere_it_is_used" {
 
   assert {
     condition     = nonsensitive(kubernetes_secret.n8n[0].data["N8N_HOST"]) == "n8n.test.example.com"
-    error_message = "N8N_HOST must be lower-cased: it is what n8n advertises as its own identity."
+    error_message = "N8N_HOST in the core Secret (kept for a chart 1.x rollback) must be lower-cased like every other name derived from n8n_domain."
   }
 
   assert {
     condition     = local.k8s_ingress_tls_secret == "n8n-test-example-com-tls"
     error_message = "The TLS Secret name must derive from the lower-cased n8n_domain fallback."
+  }
+
+  assert {
+    condition     = local.k8s_values_webhook.webhook.url == "https://n8n.test.example.com" && local.k8s_values_editor.editor.url == "https://n8n.test.example.com"
+    error_message = "Both URLs the chart builds n8n's addresses from must carry the lower-cased n8n_domain."
   }
 
   assert {
@@ -669,11 +671,18 @@ run "webhook_ingress_is_absent_when_the_caller_owns_routing" {
     error_message = "create_ingress = false must leave the chart's main Ingress off."
   }
 
-  # Ungated, this left a chart-owned webhook Ingress behind with an empty rule
-  # set on a deployment whose routing the caller had taken over.
+  # Chart 2.0 renders its webhook Ingress whenever ingress.enabled and the
+  # webhook processors are on, with no switch of its own, so it follows the main
+  # Ingress off. What the module does control is the TLS list: ungated, a
+  # caller who had taken over routing still got a chart-owned webhook Ingress
+  # asking for a certificate for names they route themselves.
   assert {
-    condition     = local.k8s_values_ingress.ingress.webhookProcessor.enabled == false
-    error_message = "create_ingress = false must leave the chart's webhook Ingress off too."
+    condition = (
+      length(local.k8s_values_ingress.ingress.hosts) == 0 &&
+      length(local.k8s_values_ingress.ingress.tls) == 0 &&
+      length(local.k8s_values_ingress.ingress.webhook.tls) == 0
+    )
+    error_message = "create_ingress = false must leave both Ingresses with no hosts and no TLS block, so nothing requests a certificate for names the caller routes."
   }
 }
 
@@ -685,21 +694,19 @@ run "webhook_ingress_is_absent_when_the_caller_owns_routing" {
 # is worse than not offering it, so each is asserted against the rendered
 # values tree rather than trusted to stay wired.
 
-# The chart reads these from the TOP-LEVEL executions block
-# (_environment-helpers.tpl, "n8n.executionsEnv"). An earlier version of this
-# run asserted them under config.executions, a key the chart never reads, so
-# the test passed while the values were silently dropped. Asserting against
-# k8s_values_final rather than an intermediate local keeps a merge-order
-# mistake from reintroducing that.
+# The chart reads these from the TOP-LEVEL executions block (templates/_env.tpl,
+# n8n.chartEnv). An earlier version of this run asserted them under
+# config.executions, a key the chart never reads, so the test passed while the
+# values were silently dropped. Asserting against k8s_values_final rather than an
+# intermediate local keeps a merge-order mistake from reintroducing that.
 run "execution_limits_and_pruning_reach_the_chart" {
   command = plan
 
   variables {
-    n8n_execution_timeout           = 3600
-    n8n_execution_timeout_max       = 7200
-    n8n_execution_concurrency_limit = 25
-    n8n_pruning_max_age             = 168
-    n8n_pruning_max_count           = 15000
+    n8n_execution_timeout     = 3600
+    n8n_execution_timeout_max = 7200
+    n8n_pruning_max_age       = 168
+    n8n_pruning_max_count     = 15000
   }
 
   assert {
@@ -712,11 +719,9 @@ run "execution_limits_and_pruning_reach_the_chart" {
     error_message = "n8n_execution_timeout_max must reach the chart's top-level executions.timeoutMax."
   }
 
-  assert {
-    condition     = local.k8s_values_final.executions.concurrency.productionLimit == 25
-    error_message = "n8n_execution_concurrency_limit must reach the chart's top-level executions.concurrency.productionLimit."
-  }
-
+  # n8n_execution_concurrency_limit is not on this list: chart 2.0.0 removed
+  # executions.concurrency, and the limit travels as an env.worker entry. See
+  # execution_concurrency_limit_reaches_env_worker_only.
   assert {
     condition     = local.k8s_values_final.executions.pruning.enabled == true && local.k8s_values_final.executions.pruning.maxAge == 168
     error_message = "Pruning must stay enabled with n8n_pruning_max_age reaching executions.pruning.maxAge."
@@ -1065,31 +1070,28 @@ run "the_compression_limits_render_the_names_n8n_reads" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES", value = "1073741824" },
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES", null) == "1073741824")
     error_message = "n8n_compression_max_decompressed_size_bytes must render as N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES; without the NODE_ infix n8n ignores it."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES", value = "250" },
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES", null) == "250")
     error_message = "n8n_compression_max_zip_entries must render as N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES; without the NODE_ infix n8n ignores it."
   }
 
-  # Every name the module renders into config.extraEnv must be reserved, or
-  # the escape hatch can set the same variable a second time and wedge every
-  # later helm upgrade.
+  # Every name the module renders into an env map must be reserved, or the
+  # escape hatch can set the same variable a second time: merge() would let the
+  # caller's value silently replace the module's, and where the chart computes
+  # the name itself its n8n.validateEnv would fail the render. See also
+  # every_name_the_module_can_render_into_an_env_map_is_reserved, which turns
+  # every optional input on at once.
   assert {
-    condition = alltrue([
-      for e in local.k8s_values_config.config.extraEnv :
-      contains(local.n8n_managed_env_names, e.name) ||
-      anytrue([for p in local.n8n_managed_env_prefixes : startswith(e.name, p)])
-    ])
-    error_message = "Every name the module renders into config.extraEnv must be reserved in n8n_managed_env_names or covered by a managed prefix."
+    condition = nonsensitive(alltrue([
+      for name in concat(keys(local.n8n_env_shared), keys(local.n8n_env_worker), keys(local.n8n_env_task_runner)) :
+      contains(local.n8n_managed_env_names, name) ||
+      anytrue([for p in local.n8n_managed_env_prefixes : startswith(name, p)])
+    ]))
+    error_message = "Every name the module renders into env.shared, env.worker or env.taskRunner must be reserved in n8n_managed_env_names or covered by a managed prefix."
   }
 }
 
@@ -1129,12 +1131,14 @@ run "the_task_runner_resources_reach_the_sidecar_not_a_dead_key" {
   }
 }
 
-# -1 lets n8n_worker_concurrency govern instead: this used to default to 100,
-# which every worker read independently with no coordination between them
-# (a live finding, see CHANGELOG and the locals.tf comment above
-# k8s_values_executions). Both sides of that interaction are asserted here:
-# productionLimit renders -1 at the default, and queueMode.workerConcurrency
-# still reaches the chart from n8n_worker_concurrency independently of it.
+# -1 leaves n8n's own default in place, so the worker's --concurrency flag
+# (n8n_worker_concurrency, or n8n's own 10 while that is null) governs: this used
+# to default to 100, which every worker read independently with no coordination
+# between them (a live finding, see CHANGELOG and the locals.tf comment above
+# k8s_values_executions). Chart 2.0.0 removed executions.concurrency, so the limit
+# is an env.worker entry, emitted only when it is not -1: at the default nothing
+# reaches any pod, and queueMode.workerConcurrency is omitted too because
+# n8n_worker_concurrency defaults to null.
 run "execution_concurrency_limit_defaults_to_unset_so_worker_concurrency_governs" {
   command = plan
 
@@ -1144,13 +1148,18 @@ run "execution_concurrency_limit_defaults_to_unset_so_worker_concurrency_governs
   }
 
   assert {
-    condition     = local.k8s_values_final.executions.concurrency.productionLimit == -1
-    error_message = "The default -1 must reach the chart's top-level executions.concurrency.productionLimit unchanged."
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_CONCURRENCY_PRODUCTION_LIMIT")
+    error_message = "The default -1 must send nothing: N8N_CONCURRENCY_PRODUCTION_LIMIT must not reach env.worker."
   }
 
   assert {
-    condition     = local.k8s_values_final.queueMode.workerConcurrency == var.n8n_worker_concurrency
-    error_message = "n8n_worker_concurrency must reach queueMode.workerConcurrency regardless of n8n_execution_concurrency_limit; the two are independent inputs that only interact at the n8n process level (worker.ts), not in this module's values tree."
+    condition     = !contains(keys(local.k8s_values_final.executions), "concurrency")
+    error_message = "Chart 2.0.0 removed executions.concurrency; its schema rejects the key, so the module must never render it."
+  }
+
+  assert {
+    condition     = var.n8n_worker_concurrency == null && !contains(keys(local.k8s_values_final.queueMode), "workerConcurrency")
+    error_message = "n8n_worker_concurrency defaults to null, which must omit queueMode.workerConcurrency so the chart's own empty default applies and workers fall back to n8n's own 10."
   }
 }
 
@@ -1306,19 +1315,23 @@ run "editor_and_package_policy_reach_the_pods" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_TEMPLATES_ENABLED", value = "false" }
-    )
-    error_message = "n8n_templates_enabled must render N8N_TEMPLATES_ENABLED into config.extraEnv."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_TEMPLATES_ENABLED", null) == "false")
+    error_message = "n8n_templates_enabled must render N8N_TEMPLATES_ENABLED into env.shared."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_COMMUNITY_PACKAGES_PREVENT_LOADING", value = "true" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_PERSONALIZATION_ENABLED", null) == "false")
+    error_message = "n8n_personalization_enabled must render N8N_PERSONALIZATION_ENABLED into env.shared."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_COMMUNITY_PACKAGES_PREVENT_LOADING", null) == "true")
     error_message = "n8n_community_packages_prevent_loading must render N8N_COMMUNITY_PACKAGES_PREVENT_LOADING."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_UNVERIFIED_PACKAGES_ENABLED", null) == "false")
+    error_message = "An explicit false for n8n_unverified_packages_enabled must render, to state the stricter behavior rather than lean on n8n's default."
   }
 }
 
@@ -1333,10 +1346,7 @@ run "postgres_tls_states_its_choice_either_way" {
   # SSL upstream is exactly when this matters, and a missing variable would
   # leave n8n on its own default instead of the caller's choice.
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_POSTGRESDB_SSL_ENABLED", value = "false" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_SSL_ENABLED", null) == "false")
     error_message = "db_postgresdb_ssl_enabled = false must still render DB_POSTGRESDB_SSL_ENABLED explicitly."
   }
 }
@@ -1351,10 +1361,10 @@ run "no_licensed_env_var_is_rendered" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if startswith(e.name, "N8N_LICENSE_") || startswith(e.name, "N8N_MULTI_MAIN_") || startswith(e.name, "N8N_LOG_STREAMING_")
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in concat(keys(local.n8n_env_shared), keys(local.n8n_env_worker), keys(local.n8n_env_task_runner)) :
+      name if startswith(name, "N8N_LICENSE_") || startswith(name, "N8N_MULTI_MAIN_") || startswith(name, "N8N_LOG_STREAMING_")
+    ]) == 0)
     error_message = "A licence-gated env var reached the pods. This module deploys Community-edition n8n and carries no licence."
   }
 }
@@ -1373,21 +1383,25 @@ run "task_runner_timeouts_are_gated_on_task_runners" {
 
   variables {
     n8n_task_runners_enabled = false
+
+    # Set, so the gate and not the null default is what keeps the name out.
+    n8n_task_runner_timeout = 300
   }
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if startswith(e.name, "N8N_RUNNERS_")
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in concat(keys(local.n8n_env_shared), keys(local.n8n_env_worker), keys(local.n8n_env_task_runner)) :
+      name if startswith(name, "N8N_RUNNERS_")
+    ]) == 0)
     error_message = "Task-runner env vars must not be rendered when task runners are disabled."
   }
 }
 
-# The idle-shutdown timeout has to reach the task-runner SIDECAR, and
-# config.extraEnv reaches the n8n containers only. Emitting it there meant the
-# input silently did nothing: callers set 0 and the sidecar stayed on the
-# chart's default of 15.
+# The idle-shutdown timeout has to reach the task-runner SIDECAR, and the env
+# maps reach the n8n containers only (env.taskRunner reaches the sidecar, but the
+# chart already computes this name there from the launcher key). Emitting it in
+# env.shared meant the input silently did nothing: callers set 0 and the sidecar
+# stayed on the chart's default of 15.
 run "the_runner_idle_shutdown_reaches_the_sidecar_not_the_n8n_containers" {
   command = plan
 
@@ -1401,24 +1415,27 @@ run "the_runner_idle_shutdown_reaches_the_sidecar_not_the_n8n_containers" {
     error_message = "The idle-shutdown timeout must be set on taskRunners.launcher.autoShutdownTimeout, the only key the chart renders into the sidecar's environment."
   }
 
-  # Guards the regression directly: if this ever moves back into extraEnv it
-  # lands on the n8n containers, where nothing reads it.
+  # Guards the regression directly: if this ever moves into an env map it lands
+  # on the n8n containers, where nothing reads it, or, in env.taskRunner, on a
+  # name the chart computes itself and fails the render on.
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if e.name == "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT"
-    ]) == 0
-    error_message = "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT must not be rendered into config.extraEnv; the launcher runs in the sidecar and never sees it there."
+    condition = nonsensitive(!anytrue([
+      for m in [local.n8n_env_shared, local.n8n_env_worker, local.n8n_env_task_runner] :
+      contains(keys(m), "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT")
+    ]))
+    error_message = "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT must not be rendered into any env map; the launcher key is the one door the chart offers for the sidecar."
   }
 
   # The request timeout genuinely is an n8n-side setting, so it stays put. This
   # keeps the fix from over-correcting and moving both.
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if e.name == "N8N_RUNNERS_TASK_REQUEST_TIMEOUT"
-    ]) == 1
-    error_message = "N8N_RUNNERS_TASK_REQUEST_TIMEOUT is read by n8n itself and must stay in config.extraEnv."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_RUNNERS_TASK_REQUEST_TIMEOUT", null) == tostring(var.n8n_task_runner_request_timeout))
+    error_message = "N8N_RUNNERS_TASK_REQUEST_TIMEOUT is read by n8n itself and must stay in env.shared."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_task_runner), "N8N_RUNNERS_TASK_REQUEST_TIMEOUT")
+    error_message = "The request timeout is how long n8n waits for a runner to accept a task; the sidecar has no use for it."
   }
 }
 
@@ -1622,10 +1639,7 @@ run "the_redis_key_prefix_moves_all_three_consumers_together" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_REDIS_KEY_PREFIX", value = "tenant-a" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_REDIS_KEY_PREFIX", null) == "tenant-a")
     error_message = "redis_key_prefix must reach n8n as N8N_REDIS_KEY_PREFIX."
   }
 
@@ -1648,7 +1662,7 @@ run "an_unset_redis_key_prefix_leaves_every_default_in_place" {
   }
 
   assert {
-    condition     = !contains([for e in local.k8s_values_config.config.extraEnv : e.name], "N8N_REDIS_KEY_PREFIX")
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_REDIS_KEY_PREFIX"))
     error_message = "With no prefix set, N8N_REDIS_KEY_PREFIX must be omitted so n8n's own default applies."
   }
 
@@ -1896,6 +1910,11 @@ run "the_in_cluster_queue_ignores_external_connection_inputs" {
   }
 }
 
+# Chart 2.0 has a redis.tls key and computes QUEUE_BULL_REDIS_TLS from it
+# (templates/_env.tpl), so the declaration travels as a chart value. An env entry
+# of that name would fail the render (n8n.validateEnv), and the QUEUE_ prefix
+# reservation keeps it out of both env inputs. Mirrored in the KEDA trigger's
+# enableTLS, see the_keda_trigger_matches_the_external_endpoint.
 run "declared_tls_reaches_the_pods_on_the_external_path" {
   command = plan
 
@@ -1906,11 +1925,16 @@ run "declared_tls_reaches_the_pods_on_the_external_path" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "QUEUE_BULL_REDIS_TLS", value = "true" }
-    )
-    error_message = "redis_transit_encryption_enabled must reach n8n; the chart has no redis.tls key, so it goes via the environment."
+    condition     = local.k8s_values_redis.redis.tls == true
+    error_message = "redis_transit_encryption_enabled must reach the chart as redis.tls on the external path, or n8n dials a TLS endpoint in plaintext."
+  }
+
+  assert {
+    condition = nonsensitive(!anytrue([
+      for m in [local.n8n_env_shared, local.n8n_env_worker, local.n8n_env_task_runner] :
+      contains(keys(m), "QUEUE_BULL_REDIS_TLS")
+    ]))
+    error_message = "QUEUE_BULL_REDIS_TLS must not also be an env entry: chart 2.0 computes it from redis.tls and fails the render on the duplicate."
   }
 }
 
@@ -1943,11 +1967,13 @@ run "the_main_deployment_never_scales_past_one_pod" {
     error_message = "The main Deployment must stay at one replica with its HPA off: leader election among mains is a licensed feature."
   }
 
-  # Sticky sessions exist to pin a browser to one main. With one main there is
-  # nothing to pin to, and the cookie annotations would be dead weight.
+  # Session affinity exists to pin a browser to one main, and with one main there
+  # is nothing to pin to. Chart 2.0 dropped ingress.sticky altogether (it sets no
+  # controller annotations of its own), and its schema rejects the key, so it
+  # must stay unrendered rather than rendered false.
   assert {
-    condition     = local.k8s_values_ingress.ingress.sticky.enabled == false
-    error_message = "Session affinity must be off: there is only ever one main pod."
+    condition     = !contains(keys(local.k8s_values_ingress.ingress), "sticky")
+    error_message = "ingress.sticky was removed in chart 2.0 and fails its schema; there is only ever one main pod, so nothing needs pinning."
   }
 }
 
@@ -1990,18 +2016,12 @@ run "log_level_and_pool_size_reach_the_pods" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_LOG_LEVEL", value = "debug" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_LOG_LEVEL", null) == "debug")
     error_message = "n8n_log_level must render N8N_LOG_LEVEL."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_POSTGRESDB_POOL_SIZE", value = "20" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_POOL_SIZE", null) == "20")
     error_message = "db_postgresdb_pool_size must render DB_POSTGRESDB_POOL_SIZE."
   }
 }
@@ -2071,7 +2091,7 @@ run "valkey_helm_timeout_rejects_below_60" {
 
 # Database connection acquisition and health-check ping settings: the chart
 # has no values path for any of the three, and DB_ is a module-managed
-# prefix, so config.extraEnv is the only door, and these variables are the
+# prefix, so env.shared is the only door, and these variables are the
 # only way to reach it.
 run "db_connection_and_ping_settings_reach_the_pods" {
   command = plan
@@ -2083,26 +2103,17 @@ run "db_connection_and_ping_settings_reach_the_pods" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_POSTGRESDB_CONNECTION_TIMEOUT", value = "30000" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_CONNECTION_TIMEOUT", null) == "30000")
     error_message = "db_postgresdb_connection_timeout_ms must render DB_POSTGRESDB_CONNECTION_TIMEOUT."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_PING_TIMEOUT_MS", value = "8000" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_PING_TIMEOUT_MS", null) == "8000")
     error_message = "db_ping_timeout_ms must render DB_PING_TIMEOUT_MS."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_PING_INTERVAL_SECONDS", value = "5" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_PING_INTERVAL_SECONDS", null) == "5")
     error_message = "db_ping_interval_seconds must render DB_PING_INTERVAL_SECONDS."
   }
 }
@@ -2111,10 +2122,10 @@ run "db_connection_and_ping_settings_stay_unset_by_default" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if contains(["DB_POSTGRESDB_CONNECTION_TIMEOUT", "DB_PING_TIMEOUT_MS", "DB_PING_INTERVAL_SECONDS"], e.name)
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in keys(local.n8n_env_shared) :
+      name if contains(["DB_POSTGRESDB_CONNECTION_TIMEOUT", "DB_PING_TIMEOUT_MS", "DB_PING_INTERVAL_SECONDS"], name)
+    ]) == 0)
     error_message = "With all three inputs left null, none of DB_POSTGRESDB_CONNECTION_TIMEOUT, DB_PING_TIMEOUT_MS or DB_PING_INTERVAL_SECONDS may render; n8n's own defaults must apply unstated."
   }
 }
@@ -2212,18 +2223,12 @@ run "object_storage_env_is_accepted_and_managed_env_is_still_rejected" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_EXTERNAL_STORAGE_S3_HOST", value = "minio.example.com" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_EXTERNAL_STORAGE_S3_HOST", null) == "minio.example.com")
     error_message = "Object-storage env must reach the chart: the module sets no S3 values of its own."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "AWS_ACCESS_KEY_ID", value = "AKIAEXAMPLE" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "AWS_ACCESS_KEY_ID", null) == "AKIAEXAMPLE")
     error_message = "AWS_* is not module-managed and must pass through to the pods."
   }
 }
@@ -2241,17 +2246,17 @@ run "a_module_managed_env_name_is_still_rejected" {
 }
 
 # ── SMTP and telemetry ──────────────────────────────────────────────────────
-# Both are opt-in: at the defaults neither family may appear in extraEnv, so
+# Both are opt-in: at the defaults neither family may appear in env.shared, so
 # n8n's own behavior (no mail, telemetry on) stands untouched and unclaimed.
 
 run "no_smtp_and_no_telemetry_env_at_the_defaults" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e.name
-      if startswith(e.name, "N8N_SMTP_") || e.name == "N8N_EMAIL_MODE" || e.name == "N8N_DIAGNOSTICS_ENABLED"
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in keys(local.n8n_env_shared) : name
+      if startswith(name, "N8N_SMTP_") || name == "N8N_EMAIL_MODE" || name == "N8N_DIAGNOSTICS_ENABLED"
+    ]) == 0)
     error_message = "With n8n_smtp and n8n_diagnostics_enabled unset, no SMTP or telemetry env var may be rendered; n8n's own defaults stand."
   }
 }
@@ -2271,7 +2276,7 @@ run "smtp_renders_the_family_with_the_password_as_a_secret_ref" {
   }
 
   assert {
-    condition = alltrue([
+    condition = nonsensitive(alltrue([
       for pair in [
         ["N8N_EMAIL_MODE", "smtp"],
         ["N8N_SMTP_HOST", "mail.test.example.com"],
@@ -2280,21 +2285,21 @@ run "smtp_renders_the_family_with_the_password_as_a_secret_ref" {
         ["N8N_SMTP_STARTTLS", "true"],
         ["N8N_SMTP_SENDER", "n8n <n8n@test.example.com>"],
         ["N8N_SMTP_USER", "n8n@test.example.com"],
-        ] : contains(
-        [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${try(e.value, "")}"],
-        "${pair[0]}=${pair[1]}"
-      )
-    ])
+      ] : lookup(local.n8n_env_shared, pair[0], null) == pair[1]
+    ]))
     error_message = "Configuring n8n_smtp must render the full N8N_SMTP_* family with the object's values and the port/ssl/starttls defaults."
   }
 
-  # The password is the one entry that must not be a value.
+  # The password is the one entry that must not be a value. Chart 2.0 puts a
+  # reference in the container's explicit env list, so only this one key of the
+  # Secret is read.
   assert {
-    condition = anytrue([
-      for e in local.k8s_values_config.config.extraEnv :
-      try(e.valueFrom.secretKeyRef.name == "smtp-credentials" && e.valueFrom.secretKeyRef.key == "password", false)
-      if e.name == "N8N_SMTP_PASS"
-    ])
+    condition = nonsensitive(lookup(local.n8n_env_shared, "N8N_SMTP_PASS", null) == {
+      secretKeyRef = {
+        name = "smtp-credentials"
+        key  = "password"
+      }
+    })
     error_message = "N8N_SMTP_PASS must be a secretKeyRef into the caller's Secret with the default key \"password\", never a literal value in the release."
   }
 }
@@ -2310,10 +2315,10 @@ run "smtp_without_auth_renders_no_user_or_password_entry" {
   }
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e.name
-      if e.name == "N8N_SMTP_USER" || e.name == "N8N_SMTP_PASS"
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in keys(local.n8n_env_shared) : name
+      if name == "N8N_SMTP_USER" || name == "N8N_SMTP_PASS"
+    ]) == 0)
     error_message = "With no user and no password_secret_ref, neither N8N_SMTP_USER nor N8N_SMTP_PASS may render, for an unauthenticated relay."
   }
 }
@@ -2339,10 +2344,7 @@ run "telemetry_false_renders_the_off_switch" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "N8N_DIAGNOSTICS_ENABLED=false",
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_DIAGNOSTICS_ENABLED", null) == "false")
     error_message = "n8n_diagnostics_enabled = false must render N8N_DIAGNOSTICS_ENABLED=false to turn telemetry off."
   }
 }
@@ -2371,11 +2373,10 @@ run "the_diagnostics_name_cannot_ride_the_env_escape_hatch" {
   expect_failures = [var.n8n_extra_env]
 }
 
-# The secretKeyRef form has to land in the same config.extraEnv list as the
-# plain one, because that list is the only place the chart reads caller env
-# from. Asserting both in one run is the point: they are separate inputs
-# concatenated separately, so a change that drops one would otherwise still
-# pass the other's test.
+# The secretKeyRef form has to land in the same env.shared map as the plain one,
+# because that map is the only place the chart reads caller env from. Asserting
+# both in one run is the point: they are separate inputs merged separately, so a
+# change that drops one would otherwise still pass the other's test.
 run "secret_backed_env_renders_a_secretKeyRef_alongside_plain_env" {
   command = plan
 
@@ -2393,26 +2394,17 @@ run "secret_backed_env_renders_a_secretKeyRef_alongside_plain_env" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      {
-        name = "N8N_INSTANCE_AI_MODEL_API_KEY"
-        valueFrom = {
-          secretKeyRef = {
-            name = "ai-assistant-secrets"
-            key  = "anthropic-api-key"
-          }
-        }
+    condition = nonsensitive(lookup(local.n8n_env_shared, "N8N_INSTANCE_AI_MODEL_API_KEY", null) == {
+      secretKeyRef = {
+        name = "ai-assistant-secrets"
+        key  = "anthropic-api-key"
       }
-    )
-    error_message = "n8n_extra_env_from_secret must render as a valueFrom.secretKeyRef entry in config.extraEnv."
+    })
+    error_message = "n8n_extra_env_from_secret must render as a secretKeyRef reference in env.shared."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_ENABLED_MODULES", value = "instance-ai" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_ENABLED_MODULES", null) == "instance-ai")
     error_message = "Adding a secret-backed entry must not displace the plain n8n_extra_env entries."
   }
 }
@@ -2463,11 +2455,8 @@ run "the_settings_file_permissions_switch_is_settable_through_extra_env" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS", value = "true" },
-    )
-    error_message = "N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS must reach config.extraEnv through n8n_extra_env; the module renders no typed input for it."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS", null) == "true")
+    error_message = "N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS must reach env.shared through n8n_extra_env; the module renders no typed input for it."
   }
 }
 
@@ -2483,11 +2472,8 @@ run "the_external_secrets_refresh_interval_is_settable_through_extra_env" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_EXTERNAL_SECRETS_UPDATE_INTERVAL", value = "600" },
-    )
-    error_message = "N8N_EXTERNAL_SECRETS_UPDATE_INTERVAL must reach config.extraEnv through n8n_extra_env; the module renders no typed input for it."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_EXTERNAL_SECRETS_UPDATE_INTERVAL", null) == "600")
+    error_message = "N8N_EXTERNAL_SECRETS_UPDATE_INTERVAL must reach env.shared through n8n_extra_env; the module renders no typed input for it."
   }
 }
 
@@ -2537,11 +2523,8 @@ run "a_dotted_secret_name_is_still_accepted" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "SOME_KEY",
-    )
-    error_message = "A valid multi-label secret_name must still reach config.extraEnv."
+    condition     = nonsensitive(contains(keys(local.n8n_env_shared), "SOME_KEY"))
+    error_message = "A valid multi-label secret_name must still reach env.shared."
   }
 }
 
@@ -2631,34 +2614,23 @@ run "the_supplementary_ingress_routes_what_the_chart_does_not" {
   }
 }
 
-# The /mcp routing gate (locals.tf n8n_chart_routes_mcp) is chart-version
-# dependent: chart 1.16.0 added /mcp/ to its own webhook Ingress, and
-# n8n_chart_version accepts any older pin too. These three runs exercise the
-# boundary cubic flagged: just below 1.16.0, exactly at it, and a prerelease
-# of it, which the local treats as not-yet-verified and so, like the stable
-# pre-1.16.0 case, leaves /mcp to the supplementary Ingress rather than
-# risking it going unrouted.
-run "the_supplementary_ingress_also_covers_mcp_below_chart_1_16_0" {
+# The chart's webhook Ingress routes the same five prefixes on every chart this
+# module accepts (n8n_chart_routed_webhook_prefixes, a constant since chart 1.x
+# support ended: it used to depend on the chart version, because /mcp reached the
+# chart's own Ingress only in 1.16.0), so the supplementary Ingress routes exactly
+# the two HITL callbacks whatever chart 2.x is pinned: a stable minor, a
+# prerelease or a later major. Asserted for each of those, not just the default.
+run "the_chart_routes_five_prefixes_and_the_supplementary_ingress_routes_the_rest" {
   command = plan
 
-  variables {
-    n8n_chart_version = "1.15.9"
+  assert {
+    condition     = join(",", local.n8n_chart_routed_webhook_prefixes) == "/webhook,/webhook-waiting,/form,/form-waiting,/mcp"
+    error_message = "The chart's own webhook Ingress routes /webhook, /webhook-waiting, /form, /form-waiting and /mcp, and nothing else."
   }
 
   assert {
-    condition = alltrue([
-      for rule in kubernetes_ingress_v1.n8n_webhook_supplementary[0].spec[0].rule :
-      join(",", sort([for p in rule.http[0].path : p.path])) == "/mcp,/webhook-waiting-slack,/webhook-waiting-telegram"
-    ])
-    error_message = "Below chart 1.16.0 the chart's own webhook Ingress does not route /mcp, so the supplementary Ingress must route it alongside the two HITL callbacks."
-  }
-}
-
-run "the_supplementary_ingress_excludes_mcp_at_chart_1_16_0" {
-  command = plan
-
-  variables {
-    n8n_chart_version = "1.16.0"
+    condition     = join(",", local.n8n_unrouted_webhook_prefixes) == "/webhook-waiting-slack,/webhook-waiting-telegram"
+    error_message = "What the chart leaves unrouted is exactly the Slack and Telegram HITL callbacks."
   }
 
   assert {
@@ -2666,23 +2638,39 @@ run "the_supplementary_ingress_excludes_mcp_at_chart_1_16_0" {
       for rule in kubernetes_ingress_v1.n8n_webhook_supplementary[0].spec[0].rule :
       join(",", sort([for p in rule.http[0].path : p.path])) == "/webhook-waiting-slack,/webhook-waiting-telegram"
     ])
-    error_message = "At chart 1.16.0 the chart's own webhook Ingress already routes /mcp, so the supplementary Ingress must route only the two HITL callbacks, not /mcp again."
+    error_message = "The supplementary Ingress must route only the two HITL callbacks: /mcp is the chart's own to route, and routing it twice splits one path across two Ingresses."
   }
 }
 
-run "the_supplementary_ingress_also_covers_mcp_on_a_1_16_0_prerelease" {
+run "the_supplementary_ingress_is_unchanged_on_a_later_chart_minor" {
   command = plan
 
   variables {
-    n8n_chart_version = "1.16.0-rc.1"
+    n8n_chart_version = "2.1.0"
   }
 
   assert {
     condition = alltrue([
       for rule in kubernetes_ingress_v1.n8n_webhook_supplementary[0].spec[0].rule :
-      join(",", sort([for p in rule.http[0].path : p.path])) == "/mcp,/webhook-waiting-slack,/webhook-waiting-telegram"
+      join(",", sort([for p in rule.http[0].path : p.path])) == "/webhook-waiting-slack,/webhook-waiting-telegram"
     ])
-    error_message = "A 1.16.0 prerelease cannot be verified against the chart's /mcp fix, so the supplementary Ingress must still cover /mcp, same as a pre-1.16.0 chart."
+    error_message = "A later chart 2.x minor must leave the supplementary Ingress on the two HITL callbacks."
+  }
+}
+
+run "the_supplementary_ingress_is_unchanged_on_a_chart_2_x_prerelease" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "2.1.0-rc.1"
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in kubernetes_ingress_v1.n8n_webhook_supplementary[0].spec[0].rule :
+      join(",", sort([for p in rule.http[0].path : p.path])) == "/webhook-waiting-slack,/webhook-waiting-telegram"
+    ])
+    error_message = "A chart 2.x prerelease must leave the supplementary Ingress on the two HITL callbacks, exactly as a stable one does."
   }
 }
 
@@ -2784,10 +2772,7 @@ run "the_scheduler_timezone_stays_unset_at_the_default" {
   command = plan
 
   assert {
-    condition = !contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "GENERIC_TIMEZONE",
-    )
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "GENERIC_TIMEZONE"))
     error_message = "GENERIC_TIMEZONE must not render at the default n8n_timezone (UTC), so this fix changes nothing for a caller who set nothing."
   }
 
@@ -2805,11 +2790,13 @@ run "a_timezone_override_moves_the_scheduler_timezone" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "GENERIC_TIMEZONE=Europe/London",
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "GENERIC_TIMEZONE", null) == "Europe/London")
     error_message = "Overriding n8n_timezone must move GENERIC_TIMEZONE, or schedules fire in a different timezone than the one configured."
+  }
+
+  assert {
+    condition     = local.k8s_values_config.config.timezone == "Europe/London"
+    error_message = "The same input must move TZ too, through config.timezone: one input, two names, and they must not disagree."
   }
 }
 
@@ -2826,11 +2813,13 @@ run "the_scheduler_timezone_cannot_ride_the_env_escape_hatch" {
 }
 
 # ── The webhook processor keeps an autoscaler on the KEDA path ────────────────
-# The chart's own webhook HPA is gated on `not .Values.keda.enabled`, and its
-# webhook ScaledObject needs keda.webhookProcessor.enabled, which this module
-# leaves false on purpose. Without the supplementary HPA, attesting KEDA left
-# the webhook pool with no autoscaler at all: and nothing failed, which is why
-# this is asserted rather than assumed.
+# The chart's own webhook HPA is skipped by chart 2.0 only where KEDA scales the
+# webhook processors (keda.webhookProcessor.enabled), which this module leaves
+# false on purpose: queue depth is the wrong signal for an HTTP ingest tier. So
+# on the KEDA path the module creates the webhook HPA itself and switches the
+# chart's off; the two must never both be on. Without the supplementary HPA,
+# attesting KEDA left the webhook pool with no autoscaler at all: and nothing
+# failed, which is why this is asserted rather than assumed.
 
 run "attesting_keda_still_leaves_the_webhook_processor_an_autoscaler" {
   command = plan
@@ -3140,17 +3129,14 @@ run "an_in_pod_collector_draws_no_warning" {
   }
 
   assert {
-    condition = !contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "N8N_OTEL_EXPORTER_OTLP_ENDPOINT",
-    )
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_OTEL_EXPORTER_OTLP_ENDPOINT"))
     error_message = "A null endpoint must stay unrendered so n8n's own localhost default applies."
   }
 }
 
 # n8n_extra_helm_values is merged after this module's values and Helm gives the
 # later file precedence, so the overlay decides whether the policy exists. The
-# five merge outcomes are covered below. Chart 1.10.0 defaults
+# five merge outcomes are covered below. The chart defaults
 # networkPolicy.enabled to false, so the two deletion rows mean no policy, the
 # same answer as an explicit false.
 run "an_overlay_that_enables_the_policy_is_warned_about_too" {
@@ -3208,10 +3194,10 @@ run "nulling_only_network_policy_enabled_is_told_apart_from_the_whole_key" {
 
   variables {
     n8n_network_policy_enabled = true
-    # The sibling is arbitrary: chart 1.10.0's networkPolicy block has only
-    # `enabled`, so there is no real second key to use. It is here to make the
-    # map non-empty, which is what separates a nested deletion from a
-    # whole-key one.
+    # The sibling is arbitrary: the chart's networkPolicy block has other keys
+    # beside `enabled` (the ingress and egress lists), but the module sets none of
+    # them through this overlay. It is here to make the map non-empty, which is
+    # what separates a nested deletion from a whole-key one.
     n8n_extra_helm_values = <<-YAML
       networkPolicy:
         enabled: null
@@ -3627,20 +3613,22 @@ run "the_default_image_tag_is_a_supported_upstream_spelling" {
 }
 
 
-# ── Both Helm releases clean up after a failed release ────────────────────────
+# ── The Valkey release cleans up after a failed release ───────────────────────
 # A release that exceeds its timeout without atomic stays in the cluster while
 # Terraform records no state for it, so every later apply fails with "cannot
 # re-use a name that is still in use" until someone runs helm uninstall by
-# hand. The n8n release was given the pair after exactly that happened; the
-# Valkey release was left behind, and it is the worse half to diagnose, since
-# the n8n release then waits on a queue that never arrives and reports its own
-# timeout instead.
+# hand. The n8n release was given the pair after exactly that happened, and has
+# since been taken back out of it by default (n8n_helm_atomic, see its own runs
+# below): a rollback restores objects but not a migrated database. The Valkey
+# release holds a queue, not that database, so it keeps its pair, and it is the
+# worse half to diagnose without it, since the n8n release then waits on a queue
+# that never arrives and reports its own timeout instead.
 #
 # The two flags are asserted separately because they cover different
 # operations: atomic is what purges a failed install, and cleanup_on_fail is
 # upgrade-only. Getting that backwards is how the install-side guard gets
 # dropped while the suite stays green.
-run "both_helm_releases_clean_up_after_a_failed_release" {
+run "the_valkey_release_cleans_up_after_a_failed_release" {
   command = plan
 
   # helm_release.valkey is count-gated on this, and an empty list makes
@@ -3653,13 +3641,13 @@ run "both_helm_releases_clean_up_after_a_failed_release" {
   }
 
   assert {
-    condition     = helm_release.n8n.atomic && helm_release.n8n.cleanup_on_fail
-    error_message = "helm_release.n8n must stay atomic with cleanup_on_fail, or a timed-out install strands a release Terraform does not know about."
+    condition     = length(helm_release.valkey) == 1
+    error_message = "The Valkey release must be planned on the valkey backend, or the two assertions below check nothing."
   }
 
   assert {
     condition     = alltrue([for r in helm_release.valkey : r.atomic])
-    error_message = "helm_release.valkey must be atomic for the same reason helm_release.n8n is: without it a timed-out install strands a release Terraform has no state for, and every later apply fails on the name still being in use."
+    error_message = "helm_release.valkey must be atomic: without it a timed-out install strands a release Terraform has no state for, and every later apply fails on the name still being in use."
   }
 
   assert {
@@ -3776,10 +3764,13 @@ run "the_namespace_delete_timeout_outlasts_a_real_teardown" {
 run "proxy_hops_are_rendered_on_both_routing_paths" {
   command = plan
 
+  # With the module's own Ingress the chart computes N8N_PROXY_HOPS = 1 on main
+  # and the webhook processors, so the input travels through chartEnvOverrides
+  # and, for the workers, env.worker; the placement runs below cover where it
+  # goes in every topology. This one pins that the default value reaches the
+  # pods at all.
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "N8N_PROXY_HOPS"
-    ]) == "1"
+    condition     = local.k8s_values_final.chartEnvOverrides.shared.N8N_PROXY_HOPS == "1" && local.n8n_env_worker["N8N_PROXY_HOPS"] == "1"
     error_message = "N8N_PROXY_HOPS must render from n8n_proxy_hops when the module owns the Ingress."
   }
 }
@@ -3793,9 +3784,7 @@ run "proxy_hops_reach_a_caller_owned_ingress_too" {
   }
 
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "N8N_PROXY_HOPS"
-    ]) == "2"
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_PROXY_HOPS", null) == "2")
     error_message = "N8N_PROXY_HOPS must render with create_ingress = false. A caller running their own routing is behind a proxy just the same, and emitting nothing there makes n8n read the ingress controller as the client for every request."
   }
 }
@@ -3826,9 +3815,7 @@ run "payload_size_max_null_leaves_todays_defaults_untouched" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e if e.name == "N8N_PAYLOAD_SIZE_MAX"
-    ]) == 0
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_PAYLOAD_SIZE_MAX"))
     error_message = "With n8n_payload_size_max left null, N8N_PAYLOAD_SIZE_MAX must not be rendered, so n8n keeps its own 16 MiB default unset."
   }
 
@@ -3851,10 +3838,7 @@ run "setting_the_payload_limit_moves_both_consumers_together" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : "${e.name}=${e.value}"],
-      "N8N_PAYLOAD_SIZE_MAX=30",
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_PAYLOAD_SIZE_MAX", null) == "30")
     error_message = "Setting n8n_payload_size_max must render N8N_PAYLOAD_SIZE_MAX on every pod type."
   }
 
@@ -3969,7 +3953,7 @@ run "an_overlay_that_removes_the_ingress_silences_the_check" {
 }
 
 # Both deletion shapes. Helm treats an explicit null as a deletion rather than
-# an absence, and what is left is chart 1.10.0's own ingress.enabled, which is
+# an absence, and what is left is the chart's own ingress.enabled, which is
 # false. So a deleted key means no Ingress, the same as an explicit false.
 run "nulling_the_ingress_key_falls_back_to_the_charts_own_false" {
   command = plan
@@ -4028,9 +4012,9 @@ run "an_overlay_declaring_ingress_without_enabled_keeps_the_module_value" {
 
 # ── A worker floor of zero deletes the pool ───────────────────────────────────
 # The input was documented as accepting 0 because "KEDA scales a ScaledObject
-# to zero natively". KEDA does, but this value is also
-# queueMode.workerReplicaCount, and chart 1.10.0 gates both the worker
-# Deployment and the worker ScaledObject on `gt (int workerReplicaCount) 0`.
+# queueMode.workerReplicaCount, and the chart gates the worker Deployment, its
+# ScaledObject and its HPA on `gt (int workerReplicaCount) 0` (unchanged in
+# chart 2.0).
 # So 0 rendered no Deployment, no ScaledObject and no HPA: the editor works,
 # webhooks answer, the queue fills, and no execution ever runs.
 run "a_worker_floor_of_zero_is_rejected" {
@@ -4072,11 +4056,11 @@ run "the_worker_floor_keeps_a_pool_that_can_be_scaled" {
 }
 
 # n8n_webhook_hpa_enabled exists to let a caller attach their own policy, and
-# on the KEDA path it did not: the chart ignores hpa.webhookProcessor.enabled
-# whenever keda.enabled is true, and this resource was gated on the KEDA
-# attestation alone. Turning the input off removed nothing, so a caller's own
-# VPA or custom-metrics HPA ended up fighting this one over the same
-# Deployment.
+# on the KEDA path it did not: this resource was gated on the KEDA attestation
+# alone, so turning the input off removed nothing, and a caller's own VPA or
+# custom-metrics HPA ended up fighting this one over the same Deployment. The
+# chart's own HPA is off on the KEDA path whatever the input says (see
+# the_chart_webhook_hpa_is_off_on_the_keda_path).
 run "disabling_the_webhook_hpa_removes_it_on_the_keda_path_too" {
   command = plan
 
@@ -4134,20 +4118,24 @@ run "a_null_boolean_input_renders_no_env_var" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if e.name == "N8N_UNVERIFIED_PACKAGES_ENABLED"
-    ]) == 0
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_UNVERIFIED_PACKAGES_ENABLED"))
     error_message = "n8n_unverified_packages_enabled defaults to null, and its description promises that omits the variable entirely."
   }
 
   # Nothing else may render an empty value either: an empty string is a
   # configured-looking non-answer, and n8n treats each one differently.
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e if e.value == ""
-    ]) == 0
+    condition = nonsensitive(length([
+      for name, value in local.n8n_env_shared : name if value == ""
+    ]) == 0)
     error_message = "An env var rendered with an empty value reached the chart. Gate it on null instead."
+  }
+
+  assert {
+    condition = length([
+      for name, value in local.n8n_env_worker : name if value == ""
+    ]) == 0
+    error_message = "An env.worker entry rendered with an empty value reached the chart."
   }
 }
 
@@ -4159,22 +4147,17 @@ run "a_set_boolean_input_still_renders_its_env_var" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "N8N_UNVERIFIED_PACKAGES_ENABLED", value = "true" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_UNVERIFIED_PACKAGES_ENABLED", null) == "true")
     error_message = "Setting n8n_unverified_packages_enabled must still reach the pods."
   }
 }
 
-# ── No env name may be rendered twice ─────────────────────────────────────────
-# Kubernetes keys a container's env list by name. A duplicate applies fine on
-# create, last-wins at runtime, and then fails the strategic merge patch on
-# every subsequent helm upgrade, taking the automatic rollback down with it and
-# leaving the release stuck in `failed`. Found only on the second live apply.
-#
-# local.n8n_managed_env_names is the list of names the chart renders itself, so
-# an extraEnv entry sharing one of those names is the duplicate.
+# ── No env name may collide with one the chart computes ───────────────────────
+# Chart 2.0 refuses a user env map that names a variable it computes
+# (n8n.validateEnv), where chart 1.x applied the duplicate on create and then
+# failed the strategic merge patch on every subsequent helm upgrade, rollback
+# included. The module's own maps are held to the same rule, and
+# local.n8n_managed_env_names is the list that keeps n8n_extra_env from adding one.
 
 run "no_extra_env_name_collides_with_a_chart_rendered_name" {
   command = plan
@@ -4186,41 +4169,66 @@ run "no_extra_env_name_collides_with_a_chart_rendered_name" {
     n8n_task_runners_enabled   = true
   }
 
-  # Read off a live n8n-1.10.0 release, and updated for chart 1.16.0's rename
-  # of WEBHOOK_URL to N8N_WEBHOOK_URL (confirmed by rendering this module's
-  # values through the pinned chart): every name the chart puts in a
-  # container's env list itself, via configMapKeyRef or secretKeyRef, across
-  # all three pod types. Anything here has a typed chart value and must be set
-  # that way, never appended.
+  # Read off chart 2.0.0's templates/_env.tpl (n8n.chartEnv and n8n.secretEnv):
+  # every name the chart computes, or reads from a Secret, for some container
+  # across the three n8n pod types and the runner sidecar. Anything here has a
+  # typed chart value and must be set that way, never put in an env map.
+  #
+  # Left out on purpose: DB_POSTGRESDB_SSL_ENABLED and
+  # DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED, which the chart computes only from
+  # database.ssl (the module sets it just to deliver a CA, and drops its own
+  # entry for the first on that path, see the_chart_ssl_key_stays_unset_without_a_ca
+  # and its siblings), and DB_POSTGRESDB_SSL_CERT / _KEY, which are carved out for
+  # a caller's own mutual TLS.
   assert {
-    condition = length(setintersection(
-      toset([for e in local.k8s_values_config.config.extraEnv : e.name]),
+    condition = nonsensitive(length(setintersection(
+      toset(concat(keys(local.n8n_env_shared), keys(local.n8n_env_task_runner))),
       toset([
-        "DB_POSTGRESDB_DATABASE", "DB_POSTGRESDB_HOST", "DB_POSTGRESDB_PASSWORD",
-        "DB_POSTGRESDB_PORT", "DB_POSTGRESDB_SCHEMA", "DB_POSTGRESDB_USER",
-        "DB_TYPE", "EXECUTIONS_MODE", "N8N_DISABLE_PRODUCTION_MAIN_PROCESS",
-        "N8N_EDITOR_BASE_URL", "N8N_ENCRYPTION_KEY",
-        "N8N_GRACEFUL_SHUTDOWN_TIMEOUT", "N8N_HOST", "N8N_NATIVE_PYTHON_RUNNER",
-        "N8N_PORT", "N8N_PROTOCOL", "N8N_RUNNERS_AUTH_TOKEN",
-        "N8N_RUNNERS_BROKER_LISTEN_ADDRESS", "N8N_RUNNERS_MODE",
-        "N8N_WEBHOOK_TIMEOUT", "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS",
-        "QUEUE_BULL_REDIS_HOST", "QUEUE_BULL_REDIS_PASSWORD",
-        "QUEUE_BULL_REDIS_PORT", "QUEUE_BULL_REDIS_TIMEOUT_THRESHOLD",
-        "QUEUE_WORKER_LOCK_DURATION", "QUEUE_WORKER_LOCK_RENEW_TIME",
-        "QUEUE_WORKER_MAX_STALLED_COUNT", "QUEUE_WORKER_STALLED_INTERVAL",
-        "TZ", "N8N_WEBHOOK_URL", "EXECUTIONS_DATA_SAVE_ON_SUCCESS",
-        "EXECUTIONS_DATA_SAVE_ON_ERROR", "EXECUTIONS_DATA_SAVE_ON_PROGRESS",
-        "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS",
+        "TZ", "N8N_DEPLOYMENT_ARTIFACT", "N8N_PORT", "N8N_ENCRYPTION_KEY", "N8N_ENCRYPTION_KEY_FILE",
+        "DB_TYPE", "DB_POSTGRESDB_DATABASE", "DB_POSTGRESDB_HOST", "DB_POSTGRESDB_PORT",
+        "DB_POSTGRESDB_USER", "DB_POSTGRESDB_SCHEMA", "DB_POSTGRESDB_PASSWORD", "DB_POSTGRESDB_SSL_CA",
+        "EXECUTIONS_MODE", "N8N_DISABLE_PRODUCTION_MAIN_PROCESS", "N8N_GRACEFUL_SHUTDOWN_TIMEOUT",
+        "N8N_WEBHOOK_URL", "N8N_EDITOR_BASE_URL", "N8N_PROXY_HOPS",
+        "N8N_RUNNERS_MODE", "N8N_RUNNERS_AUTH_TOKEN", "N8N_RUNNERS_TASK_BROKER_URI",
+        "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT", "N8N_RUNNERS_LAUNCHER_LOG_LEVEL",
+        "QUEUE_BULL_REDIS_CLUSTER_NODES", "QUEUE_BULL_REDIS_HOST", "QUEUE_BULL_REDIS_PORT",
+        "QUEUE_BULL_REDIS_USERNAME", "QUEUE_BULL_REDIS_DB", "QUEUE_BULL_REDIS_PASSWORD",
+        "QUEUE_BULL_REDIS_TIMEOUT_THRESHOLD", "QUEUE_BULL_PREFIX", "QUEUE_BULL_REDIS_TLS",
+        "QUEUE_BULL_REDIS_DUALSTACK", "QUEUE_HEALTH_CHECK_ACTIVE", "QUEUE_HEALTH_CHECK_PORT",
+        "QUEUE_WORKER_LOCK_DURATION", "QUEUE_WORKER_LOCK_RENEW_TIME", "QUEUE_WORKER_STALLED_INTERVAL",
+        "EXECUTIONS_TIMEOUT", "EXECUTIONS_TIMEOUT_MAX", "EXECUTIONS_DATA_PRUNE",
+        "EXECUTIONS_DATA_MAX_AGE", "EXECUTIONS_DATA_PRUNE_MAX_COUNT",
+        "EXECUTIONS_DATA_HARD_DELETE_BUFFER", "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL",
+        "EXECUTIONS_DATA_PRUNE_SOFT_DELETE_INTERVAL",
+        "EXECUTIONS_DATA_SAVE_ON_SUCCESS", "EXECUTIONS_DATA_SAVE_ON_ERROR",
+        "EXECUTIONS_DATA_SAVE_ON_PROGRESS", "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS",
+        "N8N_MULTI_MAIN_SETUP_ENABLED", "N8N_MULTI_MAIN_SETUP_KEY_TTL",
+        "N8N_MULTI_MAIN_SETUP_CHECK_INTERVAL", "N8N_LICENSE_ACTIVATION_KEY",
       ]),
-    )) == 0
-    error_message = "An env var the chart already renders is also appended to config.extraEnv. The duplicate applies once and then fails every helm upgrade - set the chart's typed value instead."
+    )) == 0)
+    error_message = "An env var the chart already computes is also in env.shared or env.taskRunner. Chart 2.0 fails the render on it: set the chart's typed value instead."
   }
 
+  # env.worker is held to the same list minus N8N_PROXY_HOPS, which the chart
+  # sets on main and the webhook processors only, so a worker needs its own entry.
   assert {
-    condition = length([for e in local.k8s_values_config.config.extraEnv : e.name]) == length(distinct([
-      for e in local.k8s_values_config.config.extraEnv : e.name
-    ]))
-    error_message = "config.extraEnv renders the same name more than once."
+    condition = length(setintersection(
+      toset(keys(local.n8n_env_worker)),
+      toset([
+        "TZ", "N8N_PORT", "DB_TYPE", "EXECUTIONS_MODE", "N8N_GRACEFUL_SHUTDOWN_TIMEOUT",
+        "N8N_WEBHOOK_URL", "N8N_EDITOR_BASE_URL", "N8N_RUNNERS_MODE", "N8N_RUNNERS_AUTH_TOKEN",
+        "QUEUE_BULL_REDIS_HOST", "QUEUE_HEALTH_CHECK_ACTIVE", "EXECUTIONS_TIMEOUT",
+        "EXECUTIONS_DATA_PRUNE", "EXECUTIONS_DATA_SAVE_ON_SUCCESS",
+      ]),
+    )) == 0
+    error_message = "An env var the chart already computes is also in env.worker."
+  }
+
+  # env.worker silently wins over a same-named env.shared key, so the module
+  # keeps each name in exactly one map.
+  assert {
+    condition     = nonsensitive(length(setintersection(toset(keys(local.n8n_env_shared)), toset(keys(local.n8n_env_worker)))) == 0)
+    error_message = "A name in both env.shared and env.worker would be resolved by chart precedence rather than by the module's intent."
   }
 }
 
@@ -4268,15 +4276,21 @@ run "enabling_metrics_renders_all_three_env_vars_once" {
   }
 
   assert {
-    condition = nonsensitive(length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if contains([
+    condition = nonsensitive(alltrue([
+      for name in [
         "N8N_METRICS",
         "N8N_METRICS_INCLUDE_QUEUE_METRICS",
         "N8N_METRICS_INCLUDE_CACHE_METRICS",
-      ], e.name) && e.value == "true"
-    ])) == 3
-    error_message = "n8n_metrics_enabled must render N8N_METRICS, N8N_METRICS_INCLUDE_QUEUE_METRICS and N8N_METRICS_INCLUDE_CACHE_METRICS, each once and each true."
+      ] : lookup(local.n8n_env_shared, name, null) == "true"
+    ]))
+    error_message = "n8n_metrics_enabled must render N8N_METRICS, N8N_METRICS_INCLUDE_QUEUE_METRICS and N8N_METRICS_INCLUDE_CACHE_METRICS, each true."
+  }
+
+  # A map has one entry per name, so "once" is structural now; the names must
+  # still stay out of the other two maps, where they would repeat.
+  assert {
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_METRICS") && !contains(keys(local.n8n_env_task_runner), "N8N_METRICS")
+    error_message = "The metrics switches belong in env.shared only."
   }
 }
 
@@ -4295,10 +4309,7 @@ run "the_metrics_groups_the_module_does_not_set_stay_callable" {
   }
 
   assert {
-    condition = nonsensitive(length([
-      for e in local.k8s_values_config.config.extraEnv :
-      e if e.name == "N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL"
-    ])) == 1
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL", null) == "true")
     error_message = "A N8N_METRICS_INCLUDE_* group the module does not set must remain settable through n8n_extra_env."
   }
 }
@@ -4469,13 +4480,13 @@ run "a_database_port_outside_the_tcp_range_is_rejected" {
 
 # ── Postgres TLS has exactly one source per name ──────────────────────────────
 # DB_POSTGRESDB_SSL_ENABLED and DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED are
-# expressed through config.extraEnv (db_postgresdb_ssl_enabled and
-# db_postgresdb_ssl_reject_unauthorized), never through the chart's
-# database.ssl.enabled/.rejectUnauthorized: before chart 1.15.0 the enable flag
-# rendered DB_POSTGRESDB_SSL, a name n8n does not read, and rejectUnauthorized
-# = false renders a name this module already emits unconditionally, which
-# duplicates an env var and fails every later helm upgrade. The one exception
-# is database.ssl.ca, the only way to deliver a CA bundle to the chart: see
+# expressed through env.shared (db_postgresdb_ssl_enabled and
+# db_postgresdb_ssl_reject_unauthorized), not through the chart's
+# database.ssl.enabled/.rejectUnauthorized, which compute the same two names:
+# chart 2.0 fails the render when an env map repeats a name it computes
+# (n8n.validateEnv), where chart 1.x rendered both entries and wedged every later
+# helm upgrade on the duplicate. The one exception is database.ssl.ca, the only
+# way to deliver a CA bundle to the chart: see
 # "a_ca_bundle_reaches_the_chart_without_duplicating_ssl_enabled" below for how
 # that case avoids the same collision.
 
@@ -4488,22 +4499,16 @@ run "the_chart_ssl_key_stays_unset_without_a_ca" {
 
   assert {
     condition     = !contains(keys(local.k8s_values_database.database), "ssl")
-    error_message = "database.ssl must stay unset with no CA configured: its enable flag renders DB_POSTGRESDB_SSL on charts before 1.15.0, and its rejectUnauthorized renders a name this module already emits."
+    error_message = "database.ssl must stay unset with no CA configured: the chart computes DB_POSTGRESDB_SSL_ENABLED from its enable flag, and DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED from rejectUnauthorized, both names this module already emits."
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name if e.name == "DB_POSTGRESDB_SSL_ENABLED"],
-      "DB_POSTGRESDB_SSL_ENABLED",
-    )
-    error_message = "DB_POSTGRESDB_SSL_ENABLED must be rendered through config.extraEnv when no CA is being delivered."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_SSL_ENABLED", null) == "true")
+    error_message = "DB_POSTGRESDB_SSL_ENABLED must be rendered through env.shared when no CA is being delivered."
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED", value = "false" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED", null) == "false")
     error_message = "db_postgresdb_ssl_reject_unauthorized must default to false, preserving this module's original behavior."
   }
 }
@@ -4533,29 +4538,21 @@ run "a_ca_bundle_reaches_the_chart_without_duplicating_ssl_enabled" {
     db_postgresdb_ssl_ca_pem              = "  -----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----  \n"
   }
 
-  # The chart (pinned at n8n_chart_version's default) renders
-  # DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled on its own at this
-  # version, so the module must not also carry it in config.extraEnv: a
-  # second entry of that name is the duplicate that fails every later helm
-  # upgrade.
+  # The chart renders DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled on its
+  # own, so the module must not also carry it in env.shared: chart 2.0 fails the
+  # render on the duplicate.
   assert {
-    condition = !contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "DB_POSTGRESDB_SSL_ENABLED",
-    )
-    error_message = "DB_POSTGRESDB_SSL_ENABLED must not be rendered through config.extraEnv once the chart already carries it through database.ssl.enabled."
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "DB_POSTGRESDB_SSL_ENABLED"))
+    error_message = "DB_POSTGRESDB_SSL_ENABLED must not be rendered through env.shared once the chart already carries it through database.ssl.enabled."
   }
 
-  # config.extraEnv stays the one source of DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED
+  # env.shared stays the one source of DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED
   # regardless: the chart's own database.ssl.rejectUnauthorized is pinned true
   # by local.postgres_ssl_ca_values, which suppresses its conditional render of
   # that same name.
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED", value = "true" }
-    )
-    error_message = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED must still be rendered through config.extraEnv even while a CA is active."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED", null) == "true")
+    error_message = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED must still be rendered through env.shared even while a CA is active."
   }
 
   assert {
@@ -4568,13 +4565,13 @@ run "a_ca_bundle_reaches_the_chart_without_duplicating_ssl_enabled" {
   }
 }
 
-# A chart repository mirror is gated by the chart version alone, like the
-# upstream registry: a mirror must serve the pinned version verbatim (see
-# n8n_chart_repository), so a mirrored chart at 1.15 or later renders
-# DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled and config.extraEnv must
-# not carry a second one. Gating on the host instead left the duplicate entry
-# that fails every later helm upgrade on every mirror.
-run "a_mirrored_chart_is_gated_by_its_version_not_its_host" {
+# A chart repository mirror must serve the pinned version verbatim (see
+# n8n_chart_repository), and every chart 2.x renders DB_POSTGRESDB_SSL_ENABLED
+# from database.ssl.enabled, so the module drops its own entry whatever the
+# repository: env.shared must not carry a second one, or chart 2.0 fails the
+# render on the duplicate. Chart 1.x needed a per-version gate for this
+# (n8n_chart_renders_postgres_ssl_enabled), which went with chart 1.x support.
+run "a_mirrored_chart_leaves_ssl_enabled_to_the_chart_too" {
   command = plan
 
   variables {
@@ -4585,45 +4582,28 @@ run "a_mirrored_chart_is_gated_by_its_version_not_its_host" {
   }
 
   assert {
-    condition     = local.n8n_chart_renders_postgres_ssl_enabled
-    error_message = "A mirror serving the pinned chart (1.15 or later by default) must be treated as rendering DB_POSTGRESDB_SSL_ENABLED itself, exactly like the upstream repository."
-  }
-
-  assert {
-    condition = !contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "DB_POSTGRESDB_SSL_ENABLED",
-    )
-    error_message = "A mirrored chart at 1.15 or later renders DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled, so config.extraEnv must not carry a duplicate."
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "DB_POSTGRESDB_SSL_ENABLED"))
+    error_message = "A mirrored chart renders DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled like the upstream one, so env.shared must not carry a duplicate."
   }
 }
 
-# A chart the module cannot verify (a prerelease, which may predate the 1.15
-# fix) falls back to keeping config.extraEnv's own DB_POSTGRESDB_SSL_ENABLED
-# even while a CA is active, trading a possible duplicate for a possible
-# missing entry: the safer direction per
-# local.n8n_chart_renders_postgres_ssl_enabled in locals.tf.
-run "an_unverifiable_prerelease_chart_keeps_its_own_ssl_enabled_entry" {
+# A chart 2.x prerelease is no different: every chart 2.x computes the name from
+# database.ssl.enabled, so the module has no unverifiable case to fall back on
+# (chart 1.x prereleases, which might predate the 1.15 fix, were the reason the
+# gate once failed open).
+run "a_chart_2_x_prerelease_leaves_ssl_enabled_to_the_chart_too" {
   command = plan
 
   variables {
     db_postgresdb_ssl_enabled             = true
     db_postgresdb_ssl_reject_unauthorized = true
     db_postgresdb_ssl_ca_pem              = "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----"
-    n8n_chart_version                     = "1.17.0-rc.1"
+    n8n_chart_version                     = "2.1.0-rc.1"
   }
 
   assert {
-    condition     = !local.n8n_chart_renders_postgres_ssl_enabled
-    error_message = "A prerelease chart cannot be verified to carry the 1.15 fix, so the gate must stay false."
-  }
-
-  assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "DB_POSTGRESDB_SSL_ENABLED",
-    )
-    error_message = "An unverifiable chart must keep config.extraEnv's own DB_POSTGRESDB_SSL_ENABLED entry rather than assume it renders from database.ssl.enabled."
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "DB_POSTGRESDB_SSL_ENABLED"))
+    error_message = "A chart 2.x prerelease renders DB_POSTGRESDB_SSL_ENABLED from database.ssl.enabled too, so env.shared must not carry a duplicate."
   }
 }
 
@@ -4826,19 +4806,18 @@ run "a_caller_can_choose_filesystem_binary_data" {
   }
 
   assert {
-    condition = length(setintersection(
-      toset([for e in local.k8s_values_config.config.extraEnv : e.name]),
+    condition = nonsensitive(length(setintersection(
+      toset(keys(local.n8n_env_shared)),
       toset(["N8N_DEFAULT_BINARY_DATA_MODE", "N8N_STORAGE_PATH"]),
-    )) == 2
-    error_message = "A caller must be able to put binary data on a shared volume; both names have to reach config.extraEnv."
+    )) == 2)
+    error_message = "A caller must be able to put binary data on a shared volume; both names have to reach env.shared."
   }
 
-  # Still exactly once each, the reason the guard existed at all.
+  # One map owns each name: env.worker would silently win over env.shared, so
+  # the pair must not be split across them.
   assert {
-    condition = length([for e in local.k8s_values_config.config.extraEnv : e.name]) == length(distinct([
-      for e in local.k8s_values_config.config.extraEnv : e.name
-    ]))
-    error_message = "config.extraEnv renders a duplicate name, which fails every later helm upgrade."
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_DEFAULT_BINARY_DATA_MODE") && !contains(keys(local.n8n_env_worker), "N8N_STORAGE_PATH")
+    error_message = "The binary data names live in env.shared only."
   }
 }
 
@@ -4856,12 +4835,17 @@ run "binary_data_path_rejects_a_trailing_slash" {
   expect_failures = [var.n8n_binary_data_path]
 }
 
-run "the_s3_block_stays_off_so_the_chart_never_renders_those_names" {
+# The module provisions no object storage, and chart 2.0 removed s3.storage.mode,
+# so there is no s3 block in the values tree at all. s3.enabled defaults to false
+# in the chart, which is what keeps its s3 env helpers from rendering
+# N8N_DEFAULT_BINARY_DATA_MODE = s3, a name a caller may now set through the
+# typed input.
+run "no_s3_block_reaches_the_chart_so_it_never_renders_those_names" {
   command = plan
 
   assert {
-    condition     = local.k8s_values_s3_off.s3.enabled == false
-    error_message = "s3.enabled must stay false: it is what keeps the chart's n8n.s3Env helper from rendering N8N_DEFAULT_BINARY_DATA_MODE, which a caller may now set."
+    condition     = !contains(keys(local.k8s_values_final), "s3")
+    error_message = "The values tree must carry no s3 block: s3.enabled defaults to false in chart 2.0, and sending the removed s3.storage.mode fails its render."
   }
 }
 
@@ -4880,9 +4864,9 @@ run "a_custom_image_repository_reaches_the_chart" {
 
   variables {
     n8n_image_repository      = "ghcr.io/example/n8n-with-nodes"
-    n8n_image_tag             = "2.35.0-custom"
+    n8n_image_tag             = "3.4.1-custom"
     n8n_task_runners_enabled  = true
-    n8n_task_runner_image_tag = "2.35.0"
+    n8n_task_runner_image_tag = "3.4.1"
   }
 
   assert {
@@ -4891,12 +4875,12 @@ run "a_custom_image_repository_reaches_the_chart" {
   }
 
   assert {
-    condition     = local.k8s_values_image.image.tag == "2.35.0-custom"
+    condition     = local.k8s_values_image.image.tag == "3.4.1-custom"
     error_message = "n8n_image_tag must render image.tag."
   }
 
   assert {
-    condition     = local.k8s_values_task_runners.taskRunners.image.tag == "2.35.0"
+    condition     = local.k8s_values_task_runners.taskRunners.image.tag == "3.4.1"
     error_message = "n8n_task_runner_image_tag must render taskRunners.image.tag: on a custom application image the chart's fallback resolves a runner tag that n8nio/runners never published."
   }
 }
@@ -4955,7 +4939,7 @@ run "the_pod_outlives_the_shutdown_budget_it_was_given" {
   # the value n8n itself is told.
   assert {
     condition     = local.k8s_values_final.redis.worker.timeout == var.n8n_termination_grace_period
-    error_message = "redis.worker.timeout must keep carrying n8n_termination_grace_period into N8N_GRACEFUL_SHUTDOWN_TIMEOUT; setting it a second way in config.extraEnv would render a duplicate env name and wedge the next helm upgrade."
+    error_message = "redis.worker.timeout must keep carrying n8n_termination_grace_period into N8N_GRACEFUL_SHUTDOWN_TIMEOUT; setting it a second way in an env map would fail the chart's render, because the chart computes that name itself (n8n.validateEnv)."
   }
 }
 
@@ -4998,11 +4982,11 @@ run "the_dead_prestop_env_var_is_not_rendered" {
   command = plan
 
   assert {
-    condition = !contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "N8N_PRESTOP_SLEEP",
-    )
-    error_message = "N8N_PRESTOP_SLEEP must not be rendered: chart 1.10.0 references it in no template and n8n declares no such variable, so it is configuration-shaped noise in every container's environment."
+    condition = nonsensitive(!anytrue([
+      for m in [local.n8n_env_shared, local.n8n_env_worker, local.n8n_env_task_runner] :
+      contains(keys(m), "N8N_PRESTOP_SLEEP")
+    ]))
+    error_message = "N8N_PRESTOP_SLEEP must not be rendered: no chart template references it and n8n declares no such variable, so it is configuration-shaped noise in every container's environment."
   }
 }
 
@@ -5514,15 +5498,12 @@ run "custom_node_loading_reaches_the_pods" {
   variables {
     n8n_custom_extensions_path = "/opt/n8n-nodes"
     n8n_image_repository       = "ghcr.io/example/n8n-with-nodes"
-    n8n_image_tag              = "2.35.0-custom"
-    n8n_task_runner_image_tag  = "2.35.0"
+    n8n_image_tag              = "3.4.1-custom"
+    n8n_task_runner_image_tag  = "3.4.1"
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "N8N_CUSTOM_EXTENSIONS",
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_CUSTOM_EXTENSIONS", null) == "/opt/n8n-nodes")
     error_message = "n8n_custom_extensions_path must render N8N_CUSTOM_EXTENSIONS, or nodes baked into a custom image are never scanned."
   }
 }
@@ -5543,10 +5524,7 @@ run "reinstalling_missing_packages_reaches_the_pods" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "N8N_REINSTALL_MISSING_PACKAGES",
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_REINSTALL_MISSING_PACKAGES", null) == "true")
     error_message = "n8n_reinstall_missing_packages must render N8N_REINSTALL_MISSING_PACKAGES when true."
   }
 }
@@ -5577,10 +5555,23 @@ run "opentelemetry_reaches_the_pods_only_when_enabled" {
   }
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e.name if startswith(e.name, "N8N_OTEL")
-    ]) == 5
+    condition = nonsensitive(length([
+      for name in keys(local.n8n_env_shared) : name if startswith(name, "N8N_OTEL")
+    ]) == 5)
     error_message = "Every non-null OpenTelemetry input must render its env var: the whole family was declared and validated while reaching nothing."
+  }
+
+  assert {
+    condition = nonsensitive(alltrue([
+      for pair in [
+        ["N8N_OTEL_ENABLED", "true"],
+        ["N8N_OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318"],
+        ["N8N_OTEL_EXPORTER_SERVICE_NAME", "n8n"],
+        ["N8N_OTEL_TRACES_SAMPLE_RATE", "0.25"],
+        ["N8N_OTEL_TRACES_INCLUDE_NODE_SPANS", "false"],
+      ] : lookup(local.n8n_env_shared, pair[0], null) == pair[1]
+    ]))
+    error_message = "Each OpenTelemetry input must reach its own variable with its own value."
   }
 }
 
@@ -5591,9 +5582,9 @@ run "opentelemetry_renders_nothing_when_off" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e.name if startswith(e.name, "N8N_OTEL")
-    ]) == 0
+    condition = nonsensitive(length([
+      for name in keys(local.n8n_env_shared) : name if startswith(name, "N8N_OTEL")
+    ]) == 0)
     error_message = "No OpenTelemetry env var may render while n8n_otel_enabled is false: the SDK would be configured but never loaded."
   }
 }
@@ -6102,8 +6093,8 @@ run "binary_data_database_mode_emits_no_env" {
   command = plan
 
   assert {
-    condition     = length([for e in local.k8s_values_config.config.extraEnv : e if e.name == "N8N_DEFAULT_BINARY_DATA_MODE"]) == 0
-    error_message = "Database mode must not render N8N_DEFAULT_BINARY_DATA_MODE."
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_DEFAULT_BINARY_DATA_MODE") && !contains(keys(local.n8n_env_shared), "N8N_STORAGE_PATH"))
+    error_message = "Database mode must not render N8N_DEFAULT_BINARY_DATA_MODE or N8N_STORAGE_PATH."
   }
 }
 
@@ -6129,13 +6120,16 @@ run "binary_data_filesystem_mode_emits_mode_and_path" {
     }]
   }
 
+  # The mode is a configMapKeyRef rather than a literal: chart 2.0 refuses the
+  # literal in queue mode. See filesystem_binary_data_mode_is_a_configmap_reference_not_a_literal
+  # for the reference and its ConfigMap.
   assert {
-    condition     = contains([for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "N8N_DEFAULT_BINARY_DATA_MODE"], "filesystem")
-    error_message = "Filesystem mode must render N8N_DEFAULT_BINARY_DATA_MODE=filesystem."
+    condition     = nonsensitive(contains(keys(local.n8n_env_shared), "N8N_DEFAULT_BINARY_DATA_MODE"))
+    error_message = "Filesystem mode must render N8N_DEFAULT_BINARY_DATA_MODE."
   }
 
   assert {
-    condition     = contains([for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "N8N_STORAGE_PATH"], "/opt/n8n-shared/storage")
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_STORAGE_PATH", null) == "/opt/n8n-shared/storage")
     error_message = "Filesystem mode must render N8N_STORAGE_PATH under n8n_binary_data_path."
   }
 
@@ -6228,10 +6222,12 @@ run "binary_data_mode_is_rejected_from_extra_env_from_secret" {
   expect_failures = [var.n8n_extra_env_from_secret]
 }
 
-# The third door onto the same setting. Helm coalesces maps but replaces lists,
-# so an overlay that sets config.extraEnv substitutes the module's whole
-# environment list, and backing_services.binary_storage would keep reporting
-# what the module rendered while the pods ran something else entirely.
+# The third door onto the same setting, and a closed one: config.extraEnv is one
+# of the env lists chart 2.0 retired. The chart fails the render on it outright
+# (n8n.retiredKeys), so a caller who kept an overlay written for chart 1.x finds
+# out at the apply, after the plan said yes; this validation moves that to plan
+# time and names the replacement. A single variable under env.shared is the
+# overlay form that still works, see extra_helm_values_still_reaches_everything_else.
 run "extra_helm_values_may_not_replace_the_env_list" {
   command = plan
 
@@ -6259,8 +6255,9 @@ run "extra_helm_values_still_reaches_everything_else" {
 
   variables {
     n8n_extra_helm_values = <<-YAML
-      config:
-        encryptionKeySecret: my-own-secret
+      env:
+        shared:
+          N8N_DEFAULT_LOCALE: de
       podAnnotations:
         example.com/owner: platform
     YAML
@@ -6332,11 +6329,15 @@ run "n8n_extra_ca_pem_reaches_the_chart" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "NODE_EXTRA_CA_CERTS", value = "/etc/n8n-certs/ca-bundle.crt" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "NODE_EXTRA_CA_CERTS", null) == "/etc/n8n-certs/ca-bundle.crt")
     error_message = "n8n_extra_ca_pem must set NODE_EXTRA_CA_CERTS to the mounted path."
+  }
+
+  # The runner sidecar is a separate container the volume and mount never reach,
+  # so it must not be pointed at a file it cannot read.
+  assert {
+    condition     = !contains(keys(local.n8n_env_task_runner), "NODE_EXTRA_CA_CERTS")
+    error_message = "NODE_EXTRA_CA_CERTS must stay out of env.taskRunner: the sidecar does not mount the bundle."
   }
 
   assert {
@@ -6514,10 +6515,7 @@ run "node_extra_ca_certs_is_free_in_extra_env_when_n8n_extra_ca_pem_is_unset" {
   }
 
   assert {
-    condition = contains(
-      local.k8s_values_config.config.extraEnv,
-      { name = "NODE_EXTRA_CA_CERTS", value = "/opt/my-ca/bundle.crt" }
-    )
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "NODE_EXTRA_CA_CERTS", null) == "/opt/my-ca/bundle.crt")
     error_message = "NODE_EXTRA_CA_CERTS must reach the chart via n8n_extra_env when n8n_extra_ca_pem is not set."
   }
 }
@@ -6608,9 +6606,7 @@ run "node_max_old_space_size_omits_node_options_by_default" {
   command = plan
 
   assert {
-    condition = length([
-      for e in local.k8s_values_config.config.extraEnv : e if e.name == "NODE_OPTIONS"
-    ]) == 0
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "NODE_OPTIONS"))
     error_message = "With n8n_node_max_old_space_size_mb left null, no NODE_OPTIONS entry should render at all."
   }
 }
@@ -6623,10 +6619,8 @@ run "node_max_old_space_size_renders_the_flag" {
   }
 
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "NODE_OPTIONS"
-    ]) == "--max-old-space-size=3072"
-    error_message = "n8n_node_max_old_space_size_mb must render NODE_OPTIONS=--max-old-space-size=<value> in config.extraEnv."
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "NODE_OPTIONS", null) == "--max-old-space-size=3072")
+    error_message = "n8n_node_max_old_space_size_mb must render NODE_OPTIONS=--max-old-space-size=<value> in env.shared."
   }
 }
 
@@ -6661,9 +6655,7 @@ run "node_options_is_free_in_extra_env_when_the_tuning_input_is_unset" {
   }
 
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "NODE_OPTIONS"
-    ]) == "--enable-source-maps"
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "NODE_OPTIONS", null) == "--enable-source-maps")
     error_message = "With n8n_node_max_old_space_size_mb null, NODE_OPTIONS must be free for n8n_extra_env to set."
   }
 }
@@ -6734,9 +6726,7 @@ run "credentials_overwrite_reaches_the_rendered_values" {
   }
 
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "CREDENTIALS_OVERWRITE_DATA_FILE"
-    ]) == "/etc/n8n/credentials-overwrite/credentials-overwrite.json"
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "CREDENTIALS_OVERWRITE_DATA_FILE", null) == "/etc/n8n/credentials-overwrite/credentials-overwrite.json")
     error_message = "CREDENTIALS_OVERWRITE_DATA_FILE must point at the mounted file path."
   }
 }
@@ -6752,9 +6742,7 @@ run "credentials_overwrite_honors_a_custom_key" {
   }
 
   assert {
-    condition = one([
-      for e in local.k8s_values_config.config.extraEnv : e.value if e.name == "CREDENTIALS_OVERWRITE_DATA_FILE"
-    ]) == "/etc/n8n/credentials-overwrite/overwrite.json"
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "CREDENTIALS_OVERWRITE_DATA_FILE", null) == "/etc/n8n/credentials-overwrite/overwrite.json")
     error_message = "A custom key must be reflected in both the mounted path and CREDENTIALS_OVERWRITE_DATA_FILE."
   }
 }
@@ -6840,7 +6828,7 @@ run "credentials_overwrite_reserves_the_mount_path" {
 # n8n_credentials_overwrite_secret_ref's own collision validation only
 # checked n8n_extra_env (the plain escape hatch), not
 # n8n_extra_env_from_secret (the Secret-backed one), even though both render
-# into the same config.extraEnv list: a caller using the Secret-backed input
+# into the same env.shared map: a caller using the Secret-backed input
 # instead of the plain one hit no guard at all until the matching validation
 # was added above.
 run "credentials_overwrite_conflicts_with_extra_env_from_secret" {
@@ -7753,7 +7741,7 @@ run "namespace_labels_and_annotations_are_empty_by_default" {
 # The DB_ and QUEUE_ reservations exist to protect module-written connection
 # settings, but they also caught official n8n names the module writes nowhere:
 # the external-Postgres mutual-TLS material the chart's own values comment
-# says to supply via config.extraEnv, and the client tuning families. Those
+# says to supply through an env map, and the client tuning families. Those
 # exact names pass; everything else under the prefixes stays blocked.
 run "a_carved_out_db_name_passes_the_env_escape_hatch" {
   command = plan
@@ -7766,10 +7754,10 @@ run "a_carved_out_db_name_passes_the_env_escape_hatch" {
   }
 
   assert {
-    condition = alltrue([
+    condition = nonsensitive(alltrue([
       for wanted in ["DB_POSTGRESDB_SSL_CERT", "DB_POSTGRESDB_STATEMENT_TIMEOUT"] :
-      contains([for e in local.k8s_values_config.config.extraEnv : e.name], wanted)
-    ])
+      contains(keys(local.n8n_env_shared), wanted)
+    ]))
     error_message = "Carved-out DB_ names must pass validation and render; without them an external Postgres requiring mutual TLS cannot be wired at all."
   }
 }
@@ -7788,10 +7776,7 @@ run "a_carved_out_name_passes_the_secret_backed_input_too" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "DB_POSTGRESDB_SSL_KEY",
-    )
+    condition     = nonsensitive(contains(keys(local.n8n_env_shared), "DB_POSTGRESDB_SSL_KEY"))
     error_message = "The carve-out must apply to the secret-backed input as well; key material is exactly what belongs in a Secret rather than in values."
   }
 }
@@ -7841,10 +7826,7 @@ run "a_queue_client_tls_carveout_reaches_the_secret_backed_input" {
   }
 
   assert {
-    condition = contains(
-      [for e in local.k8s_values_config.config.extraEnv : e.name],
-      "QUEUE_BULL_REDIS_TLS_SERVERNAME",
-    )
+    condition     = nonsensitive(contains(keys(local.n8n_env_shared), "QUEUE_BULL_REDIS_TLS_SERVERNAME"))
     error_message = "QUEUE_BULL_REDIS_TLS_SERVERNAME is a carved-out name with no chart value of its own; it must pass the secret-backed guard."
   }
 }
@@ -7947,7 +7929,7 @@ run "an_allocator_annotation_silences_the_lan_expose_warning" {
 # one replica, which this module never does. These two are module-owned. The
 # selectors must match the labels the chart puts on the pods or the budget
 # guards nothing, and mocks cannot catch a selector typo, so pin them (checked
-# against helm template of chart 1.17.0 by hand; tests/scripts/check-n8n-chart.sh does not check these selectors).
+# against helm template of chart 2.0.0 by hand; tests/scripts/check-n8n-chart.sh does not check these selectors).
 run "webhook_and_worker_pdbs_default_to_max_unavailable_one" {
   command = plan
 
@@ -8000,5 +7982,2209 @@ run "worker_pdb_can_be_disabled_independently" {
   assert {
     condition     = length(kubernetes_pod_disruption_budget_v1.n8n_worker) == 0 && length(kubernetes_pod_disruption_budget_v1.n8n_webhook) == 1
     error_message = "n8n_worker_pdb_enabled = false must drop only the worker budget"
+  }
+}
+
+# ══ Chart 2.0 adoption: n8n-io/terraform-aws-n8n#206 ═════════════════════════════
+# The module targets n8n chart 2.0 (n8n 3.x). The environment is three flat maps,
+# env.shared, env.worker and env.taskRunner, in place of config.extraEnv and its
+# eight siblings; the task runner token is a Secret the module owns; and a
+# handful of chart 1.x values are gone. helm_release.n8n.values is unknown at
+# plan time under the mock providers, so everything here asserts the locals that
+# build it (AGENTS.md, "Known mock provider limitations");
+# tests/scripts/check-n8n-chart.sh renders the same locals through the real chart.
+#
+# local.n8n_env_shared is marked sensitive whenever it is read, because it merges
+# var.n8n_otel_exporter_otlp_headers, a sensitive input, through a conditional.
+# A condition that reads it is therefore wrapped in nonsensitive(): the wrapped
+# result is a bool, and the wrap keeps a failing assertion readable. The wrap is
+# harmless on the maps that are not sensitive.
+#
+# Every validation below has an expect_failures run, and every behavior an
+# assert; where a reservation or a gate depends on an input, both directions are
+# run, so a gate that is always on, never on, or tied to the wrong input fails
+# somewhere in this file.
+run "the_chart_and_image_pins_are_the_chart_2_0_pair" {
+  command = plan
+
+  assert {
+    condition     = var.n8n_chart_version == "2.0.0"
+    error_message = "n8n_chart_version must default to 2.0.0, the first stable release of chart 2."
+  }
+
+  # 3.4.1 is chart 2.0.0's own appVersion. The module still names it, so a chart
+  # bump cannot move the running n8n version with no plan and no operator in
+  # the loop.
+  assert {
+    condition     = var.n8n_image_tag == "3.4.1"
+    error_message = "n8n_image_tag must default to 3.4.1, the appVersion of chart 2.0.0."
+  }
+
+  assert {
+    condition     = helm_release.n8n.version == "2.0.0"
+    error_message = "The n8n release must install the pinned chart version."
+  }
+
+  assert {
+    condition     = local.k8s_values_image.image.tag == "3.4.1"
+    error_message = "image.tag must carry the pinned n8n version into the chart."
+  }
+
+  assert {
+    condition     = join(".", local.n8n_chart_version_parts) == "2.0.0"
+    error_message = "n8n_chart_version_parts must split the pinned version: the capacity model reads it."
+  }
+}
+
+# ── n8n_chart_version ───────────────────────────────────────────────────────
+# The module passes n8n's environment through chart 2.0's env.* maps, which a
+# chart 1.x does not read: it would start n8n with no database, queue or key.
+# So chart major 2 is the floor, and the 2.0.0 release candidates (both ship an
+# n8n 2.x appVersion whose main process cannot start under 2.0.0's runner
+# settings) are refused by name. Any later prerelease is not.
+
+run "chart_version_rejects_a_1_x_release" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "1.21.0"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_rejects_a_1_x_prerelease" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "1.21.0-rc.1"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_rejects_the_first_2_0_0_release_candidate" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "2.0.0-rc.1"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_rejects_the_second_2_0_0_release_candidate" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "2.0.0-rc.2"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_rejects_a_range" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "~> 2.0.0"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_rejects_a_leading_v" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "v2.0.0"
+  }
+
+  expect_failures = [var.n8n_chart_version]
+}
+
+run "chart_version_accepts_a_later_minor" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "2.1.0"
+  }
+
+  assert {
+    condition     = helm_release.n8n.version == "2.1.0" && join(".", local.n8n_chart_version_parts) == "2.1.0"
+    error_message = "A later chart 2.x minor must be accepted and installed as named."
+  }
+}
+
+# The refusal is scoped to 2.0.0-rc.N: a later prerelease is a pin the caller
+# chose deliberately.
+run "chart_version_accepts_a_later_release_candidate" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "2.1.0-rc.1"
+  }
+
+  assert {
+    condition     = helm_release.n8n.version == "2.1.0-rc.1" && join(".", local.n8n_chart_version_parts) == "2.1.0-rc.1"
+    error_message = "Only the 2.0.0 release candidates are refused; 2.1.0-rc.1 must be accepted."
+  }
+}
+
+# ── n8n 2.x on chart 2.x ────────────────────────────────────────────────────
+# Chart 2.x configures task runners the way n8n 3.x expects: an n8n 2.x main
+# starts a runner anyway and stops at startup with a missing runner token, so the
+# release would never become ready. The precondition on helm_release.n8n moves
+# that failure to plan time for any pin that reads as a version below 3.0.
+
+run "image_tag_rejects_n8n_2_x_on_chart_2_x" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "2.49.6"
+  }
+
+  expect_failures = [helm_release.n8n]
+}
+
+# A custom build tag still carries the version it was built from.
+run "image_tag_rejects_a_custom_n8n_2_x_build_tag" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "2.49.6-mypackages"
+  }
+
+  expect_failures = [helm_release.n8n]
+}
+
+run "image_tag_rejects_a_v_prefixed_n8n_2_x_tag" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "v2.49.6"
+  }
+
+  expect_failures = [helm_release.n8n]
+}
+
+run "image_tag_accepts_n8n_3_x_on_chart_2_x" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "3.5.0"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == ["3", "5"]
+    error_message = "An n8n 3.x tag must read as its major and minor and pass the chart 2.x gate."
+  }
+}
+
+run "image_tag_accepts_a_custom_n8n_3_x_build_tag" {
+  command = plan
+
+  variables {
+    n8n_image_repository      = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag             = "3.4.1-mypackages"
+    n8n_task_runner_image_tag = "3.4.1"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == ["3", "4"]
+    error_message = "A custom 3.x build tag must read as 3.4 and pass the chart 2.x gate."
+  }
+}
+
+# A tag with no full MAJOR.MINOR.PATCH is not proof of anything: "2.49.mypackages"
+# must not count as 2.49.0, or a caller whose tag merely resembles a version is
+# refused for a guess.
+run "an_image_tag_without_a_numeric_patch_is_not_judged" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "2.49.mypackages"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == null
+    error_message = "A tag with no numeric patch must not be read as a version."
+  }
+}
+
+run "an_image_tag_with_no_version_is_not_judged" {
+  command = plan
+
+  variables {
+    n8n_image_tag = "mybuild-42"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == null
+    error_message = "A tag that carries no version cannot be judged against the chart 2.x gate."
+  }
+}
+
+# A null tag hands the decision to the chart, whose appVersion is n8n 3.x.
+run "a_null_image_tag_is_never_judged" {
+  command = plan
+
+  variables {
+    n8n_image_tag = null
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == null
+    error_message = "With no tag the chart's own n8n 3.x appVersion applies, so there is nothing to judge."
+  }
+}
+
+# A custom image's own tag may carry no version at all; the runner tag is where
+# the module's docs tell callers to put the underlying n8n version, so it decides
+# there, and only there.
+run "a_custom_image_is_judged_by_its_runner_tag_when_its_own_tag_has_no_version" {
+  command = plan
+
+  variables {
+    n8n_image_repository      = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag             = "mybuild-42"
+    n8n_task_runners_enabled  = true
+    n8n_task_runner_image_tag = "2.49.6"
+  }
+
+  expect_failures = [helm_release.n8n]
+}
+
+run "a_custom_image_on_an_n8n_3_x_runner_tag_passes" {
+  command = plan
+
+  variables {
+    n8n_image_repository      = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag             = "mybuild-42"
+    n8n_task_runners_enabled  = true
+    n8n_task_runner_image_tag = "3.4.1"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == ["3", "4"]
+    error_message = "The runner tag must supply the version for a custom image whose own tag has none."
+  }
+}
+
+# The runner tag says nothing about a stock image: it only tags the sidecar.
+run "the_runner_tag_is_not_read_without_a_custom_repository" {
+  command = plan
+
+  variables {
+    n8n_image_tag             = "mybuild-42"
+    n8n_task_runner_image_tag = "2.49.6"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == null
+    error_message = "n8n_task_runner_image_tag must not decide the n8n version while n8n_image_repository is null."
+  }
+}
+
+# With task runners off the runner tag is documented as ignored, so it must not
+# fail a plan either.
+run "the_runner_tag_is_not_read_with_task_runners_off" {
+  command = plan
+
+  variables {
+    n8n_image_repository      = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag             = "mybuild-42"
+    n8n_task_runners_enabled  = false
+    n8n_task_runner_image_tag = "2.49.6"
+  }
+
+  # The tag is set against runners that are off, which the module already warns
+  # about; the warning is not what this run is about, and a failed check fails
+  # the run unless it is named.
+  expect_failures = [check.task_runner_image_tag_requires_task_runners]
+
+  assert {
+    condition     = local.n8n_image_version_core == null
+    error_message = "An ignored n8n_task_runner_image_tag must not decide the n8n version."
+  }
+}
+
+# The gate is scoped to chart major 2: a later major sets its own n8n floor,
+# which this module cannot know.
+run "chart_major_3_is_exempt_from_the_n8n_3_floor" {
+  command = plan
+
+  variables {
+    n8n_chart_version = "3.0.0"
+    n8n_image_tag     = "2.49.6"
+  }
+
+  assert {
+    condition     = local.n8n_image_version_core == ["2", "49"] && helm_release.n8n.version == "3.0.0"
+    error_message = "Chart 3.x must plan with an n8n 2.x tag: the n8n 3.0 floor belongs to chart major 2 only."
+  }
+}
+
+# ── n8n_worker_concurrency and n8n_execution_concurrency_limit ──────────────
+# Both set each worker's concurrency, and n8n takes it from the limit
+# (N8N_CONCURRENCY_PRODUCTION_LIMIT) and ignores the --concurrency flag
+# whenever the limit is anything but -1. Chart 2.0 fails the Helm render when
+# both reach one worker, so the module refuses the pair at plan: the
+# cross-check lives on n8n_execution_concurrency_limit, because Terraform
+# forbids two variables' validations from referencing each other.
+
+run "worker_concurrency_defaults_to_null_and_omits_the_flag" {
+  command = plan
+
+  assert {
+    condition     = var.n8n_worker_concurrency == null
+    error_message = "n8n_worker_concurrency must default to null so n8n's own default (10) applies."
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_final.queueMode), "workerConcurrency")
+    error_message = "A null n8n_worker_concurrency must omit queueMode.workerConcurrency, matching the chart's own empty default."
+  }
+}
+
+run "worker_concurrency_reaches_the_chart_when_set" {
+  command = plan
+
+  variables {
+    n8n_worker_concurrency = 20
+  }
+
+  assert {
+    condition     = local.k8s_values_final.queueMode.workerConcurrency == 20
+    error_message = "n8n_worker_concurrency must reach queueMode.workerConcurrency."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_CONCURRENCY_PRODUCTION_LIMIT")
+    error_message = "Setting only the worker flag must not put the production limit in env.worker: the two would both reach the worker."
+  }
+}
+
+run "worker_concurrency_rejects_below_one" {
+  command = plan
+
+  variables {
+    n8n_worker_concurrency = 0
+  }
+
+  expect_failures = [var.n8n_worker_concurrency]
+}
+
+run "worker_concurrency_set_with_an_execution_limit_is_rejected" {
+  command = plan
+
+  variables {
+    n8n_worker_concurrency          = 20
+    n8n_execution_concurrency_limit = 50
+  }
+
+  expect_failures = [var.n8n_execution_concurrency_limit]
+}
+
+# The limit alone is a supported way to set each worker's concurrency: chart
+# 2.0.0 removed executions.concurrency.productionLimit, so it travels as an
+# env.worker entry, and only to workers.
+run "execution_concurrency_limit_reaches_env_worker_only" {
+  command = plan
+
+  variables {
+    n8n_execution_concurrency_limit = 25
+  }
+
+  assert {
+    condition     = local.n8n_env_worker["N8N_CONCURRENCY_PRODUCTION_LIMIT"] == "25"
+    error_message = "n8n_execution_concurrency_limit must reach env.worker as N8N_CONCURRENCY_PRODUCTION_LIMIT."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_CONCURRENCY_PRODUCTION_LIMIT"))
+    error_message = "The limit belongs in env.worker only: env.shared would hand it to the main pod and the webhook processors as well."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_task_runner), "N8N_CONCURRENCY_PRODUCTION_LIMIT")
+    error_message = "The runner sidecar must not receive the production limit."
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_final.queueMode), "workerConcurrency")
+    error_message = "With n8n_worker_concurrency null the flag stays omitted, so the limit is the only source on a worker."
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_final.executions), "concurrency")
+    error_message = "executions.concurrency was removed in chart 2.0.0 and fails its schema; the limit must not be rendered there."
+  }
+}
+
+# ── N8N_CONCURRENCY_PRODUCTION_LIMIT in the escape hatches ──────────────────
+# Reserved in exactly two cases, each of which this block exercises from both
+# sides so that a reservation that is always on, never on, or tied to only one
+# of the two inputs fails here:
+#   1. n8n_execution_concurrency_limit != -1, where the module writes the name
+#      into env.worker itself and a caller's env.shared entry would be shadowed
+#      on workers and differ on every other pod;
+#   2. n8n_worker_concurrency set, where chart 2.0 fails the render whenever the
+#      flag and a caller-supplied production limit both reach a worker (its
+#      validation walks the user's env maps too, not only the typed value).
+# At the defaults (-1 and null) nothing collides, so the name stays usable for a
+# caller who wants a limit on the main pod and the webhook processors too.
+
+run "the_production_limit_name_is_free_at_the_defaults" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", value = "50" }]
+  }
+
+  assert {
+    condition     = !contains(local.n8n_managed_env_names, "N8N_CONCURRENCY_PRODUCTION_LIMIT")
+    error_message = "With the worker flag null and the limit at -1 nothing collides, so the name must not be reserved."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_CONCURRENCY_PRODUCTION_LIMIT", null) == "50")
+    error_message = "A caller's own production limit must reach env.shared while nothing else sets the name."
+  }
+}
+
+run "the_production_limit_name_is_reserved_while_the_worker_flag_is_set" {
+  command = plan
+
+  variables {
+    n8n_worker_concurrency = 20
+    n8n_extra_env          = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", value = "50" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_production_limit_name_is_reserved_while_the_limit_is_set" {
+  command = plan
+
+  variables {
+    n8n_execution_concurrency_limit = 50
+    n8n_extra_env                   = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", value = "20" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_production_limit_name_is_free_in_the_secret_backed_input_at_the_defaults" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", secret_name = "limits", secret_key = "production" }]
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_CONCURRENCY_PRODUCTION_LIMIT", null) == { secretKeyRef = { name = "limits", key = "production" } })
+    error_message = "The secret-backed input must reach env.shared as a reference while the name is unreserved."
+  }
+}
+
+run "the_production_limit_name_is_reserved_in_the_secret_backed_input_while_the_worker_flag_is_set" {
+  command = plan
+
+  variables {
+    n8n_worker_concurrency    = 20
+    n8n_extra_env_from_secret = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", secret_name = "limits", secret_key = "production" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+run "the_production_limit_name_is_reserved_in_the_secret_backed_input_while_the_limit_is_set" {
+  command = plan
+
+  variables {
+    n8n_execution_concurrency_limit = 50
+    n8n_extra_env_from_secret       = [{ name = "N8N_CONCURRENCY_PRODUCTION_LIMIT", secret_name = "limits", secret_key = "production" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+# ── Secrets: the core Secret and the task runner token ──────────────────────
+# Chart 2.0 reads exactly one key from secretRefs.existingSecret, the encryption
+# key, and takes the task runner token from a Secret of its own. The core Secret
+# still carries the three keys chart 1.x read (N8N_HOST, N8N_PORT,
+# N8N_PROTOCOL), and only for a rollback to a chart 1.x release: a Helm
+# rollback does not restore a Terraform-owned Secret, so without them any 1.x
+# pod that starts afterwards sits in CreateContainerConfigError. Chart 2.0
+# never reads them.
+
+run "the_core_secret_carries_the_encryption_key_and_the_rollback_keys_only" {
+  command = plan
+
+  assert {
+    condition     = nonsensitive(sort(keys(kubernetes_secret.n8n[0].data))) == tolist(["N8N_ENCRYPTION_KEY", "N8N_HOST", "N8N_PORT", "N8N_PROTOCOL"])
+    error_message = "The core Secret must hold N8N_ENCRYPTION_KEY, the one key chart 2.0 reads, plus the three rollback keys, and nothing else: no database or Redis credential, no runner token."
+  }
+
+  assert {
+    condition = nonsensitive(
+      kubernetes_secret.n8n[0].data["N8N_HOST"] == "n8n.test.example.com" &&
+      kubernetes_secret.n8n[0].data["N8N_PORT"] == "5678" &&
+      kubernetes_secret.n8n[0].data["N8N_PROTOCOL"] == "http"
+    )
+    error_message = "The rollback keys must keep the values the module has always written, which a chart 1.x pod reads as required secretKeyRefs."
+  }
+
+  assert {
+    condition     = local.k8s_values_secret_refs.secretRefs.existingSecret == kubernetes_secret.n8n[0].metadata[0].name
+    error_message = "secretRefs.existingSecret must name the core Secret, which is where the chart reads N8N_ENCRYPTION_KEY."
+  }
+}
+
+# The task runner token must never share the core Secret: with
+# secretRefs.existingSecret set, which the module always does, the chart would
+# read the token from whatever Secret that names, and that may be the caller's own.
+run "the_task_runner_token_is_not_in_the_core_secret" {
+  command = plan
+
+  assert {
+    condition     = !contains(nonsensitive(keys(kubernetes_secret.n8n[0].data)), "N8N_RUNNERS_AUTH_TOKEN")
+    error_message = "The runner token must live in its own Secret, not in the one that may be replaced by the caller's."
+  }
+}
+
+run "the_task_runner_token_secret_follows_task_runners" {
+  command = plan
+
+  assert {
+    condition     = length(kubernetes_secret_v1.n8n_task_runner_token) == 1 && length(random_password.task_runner_token) == 1
+    error_message = "With task runners on (the default) the module must generate the runner token and hold it in a Secret."
+  }
+
+  assert {
+    condition     = kubernetes_secret_v1.n8n_task_runner_token[0].metadata[0].name == "n8n-task-runner-token"
+    error_message = "The token Secret must be named n8n-task-runner-token, the name taskRunners.authToken points the chart at."
+  }
+
+  assert {
+    condition     = nonsensitive(keys(kubernetes_secret_v1.n8n_task_runner_token[0].data)) == tolist(["N8N_RUNNERS_AUTH_TOKEN"])
+    error_message = "The token Secret must carry exactly N8N_RUNNERS_AUTH_TOKEN, the key the chart reads."
+  }
+
+  assert {
+    condition     = random_password.task_runner_token[0].length == 32 && random_password.task_runner_token[0].special == false
+    error_message = "The token must be 32 characters without specials, so it is safe in any env or header context."
+  }
+}
+
+run "the_task_runner_token_secret_is_absent_with_task_runners_off" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = false
+  }
+
+  assert {
+    condition     = length(kubernetes_secret_v1.n8n_task_runner_token) == 0 && length(random_password.task_runner_token) == 0
+    error_message = "With task runners off the chart starts no sidecar and asks for no token, so the module must generate and store none."
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_task_runners.taskRunners), "authToken")
+    error_message = "With task runners off the values must carry no authToken reference."
+  }
+}
+
+# The token Secret does not depend on the core Secret: the module keeps it even
+# when the caller supplies the core one, because chart 2.0 reads the token from
+# the Secret taskRunners.authToken names, not from secretRefs.existingSecret.
+run "the_task_runner_token_secret_survives_a_caller_managed_core_secret" {
+  command = plan
+
+  variables {
+    n8n_encryption_key_secret_ref = { name = "caller-n8n-secrets" }
+  }
+
+  assert {
+    condition     = length(kubernetes_secret.n8n) == 0
+    error_message = "The module's core Secret must be absent when the caller supplies the encryption key Secret."
+  }
+
+  assert {
+    condition     = length(kubernetes_secret_v1.n8n_task_runner_token) == 1 && length(random_password.task_runner_token) == 1
+    error_message = "The runner token Secret must not follow the core Secret: the chart cannot read the token from a Secret the module neither creates nor edits."
+  }
+
+  assert {
+    condition     = local.k8s_values_task_runners.taskRunners.authToken.existingSecret == "n8n-task-runner-token" && local.k8s_values_secret_refs.secretRefs.existingSecret == "caller-n8n-secrets"
+    error_message = "The chart must read the encryption key from the caller's Secret and the runner token from the module's."
+  }
+}
+
+run "the_chart_reads_the_runner_token_from_the_module_secret" {
+  command = plan
+
+  assert {
+    condition = local.k8s_values_task_runners.taskRunners.authToken == {
+      existingSecret    = "n8n-task-runner-token"
+      existingSecretKey = "N8N_RUNNERS_AUTH_TOKEN"
+    }
+    error_message = "taskRunners.authToken must name the module's token Secret and its one key."
+  }
+
+  assert {
+    condition = (
+      local.k8s_values_task_runners.taskRunners.authToken.existingSecret == kubernetes_secret_v1.n8n_task_runner_token[0].metadata[0].name &&
+      contains(nonsensitive(keys(kubernetes_secret_v1.n8n_task_runner_token[0].data)), local.k8s_values_task_runners.taskRunners.authToken.existingSecretKey)
+    )
+    error_message = "The Secret and key the chart is pointed at must be the ones the module creates, or every worker pod sits in CreateContainerConfigError."
+  }
+
+  # A literal would land in the Helm release values and in the release Secret
+  # Helm keeps per revision. The reference form keeps the value out of both.
+  assert {
+    condition     = !contains(keys(local.k8s_values_task_runners.taskRunners.authToken), "value")
+    error_message = "The token must reach the chart by reference only; taskRunners.authToken.value is gone in chart 2.0 and would put the secret in the release."
+  }
+}
+
+# ── Task runners: the launcher config ───────────────────────────────────────
+# n8n 3.0 reads whether Python runs from the launcher config, not from
+# N8N_NATIVE_PYTHON_RUNNER or taskRunners.nativePythonRunner, both retired. The
+# module mounts its own launcher config, so n8n_task_runner_python_enabled acts
+# there: false leaves the Python runner out and the launcher never starts one.
+
+run "the_launcher_config_lists_both_runners_by_default" {
+  command = plan
+
+  assert {
+    condition = [
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] : r["runner-type"]
+    ] == ["javascript", "python"]
+    error_message = "By default the launcher must start a JavaScript and a Python runner."
+  }
+}
+
+run "python_disabled_leaves_the_python_runner_out_of_the_launcher_config" {
+  command = plan
+
+  variables {
+    n8n_task_runner_python_enabled = false
+  }
+
+  assert {
+    condition = [
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] : r["runner-type"]
+    ] == ["javascript"]
+    error_message = "n8n_task_runner_python_enabled = false must remove the Python runner from the launcher config; JavaScript is unaffected."
+  }
+}
+
+run "the_retired_python_switches_are_not_rendered" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_task_runners.taskRunners), "nativePythonRunner") && !contains(keys(local.k8s_values_task_runners.taskRunners), "broker")
+    error_message = "taskRunners.nativePythonRunner and taskRunners.broker.listenAddress are retired in chart 2.0 and fail its render."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_NATIVE_PYTHON_RUNNER"))
+    error_message = "N8N_NATIVE_PYTHON_RUNNER is read by nothing on n8n 3.0 and only brings back a deprecation warning."
+  }
+}
+
+run "the_javascript_runner_gets_the_n8n_3_launcher_settings" {
+  command = plan
+
+  assert {
+    condition = one([
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] : r.args if r["runner-type"] == "javascript"
+      ]) == [
+      "--disallow-code-generation-from-strings",
+      "--disable-proto=delete",
+      "--no-experimental-webstorage",
+      "/opt/runners/task-runner-javascript/dist/start.js",
+    ]
+    error_message = "The JavaScript runner needs --no-experimental-webstorage on the n8n 3.x runners image, ahead of the entry point."
+  }
+
+  # The shutdown names the image's own launcher config forwards: without them in
+  # allowed-env the launcher drops the settings before the runner sees them.
+  assert {
+    condition = alltrue([
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] :
+      contains(r["allowed-env"], "N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT")
+    ])
+    error_message = "Both runners must be allowed N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT."
+  }
+
+  assert {
+    condition = contains(one([
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] : r["allowed-env"] if r["runner-type"] == "javascript"
+    ]), "N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN")
+    error_message = "The JavaScript runner must be allowed N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN."
+  }
+
+  assert {
+    condition = alltrue([
+      for r in jsondecode(kubernetes_config_map_v1.task_runners_config[0].data["n8n-task-runners.json"])["task-runners"] :
+      contains(r["allowed-env"], "N8N_RUNNERS_TASK_TIMEOUT")
+    ])
+    error_message = "Both runners must be allowed N8N_RUNNERS_TASK_TIMEOUT, the name env.taskRunner sends when n8n_task_runner_timeout is set."
+  }
+}
+
+run "the_chart_mounts_the_module_launcher_config" {
+  command = plan
+
+  assert {
+    condition = local.k8s_values_task_runners.taskRunners.customConfig == {
+      enabled       = true
+      configMapName = kubernetes_config_map_v1.task_runners_config[0].metadata[0].name
+      configMapKey  = "n8n-task-runners.json"
+    }
+    error_message = "taskRunners.customConfig must name the ConfigMap and key the module creates."
+  }
+
+  assert {
+    condition     = contains(keys(kubernetes_config_map_v1.task_runners_config[0].data), local.k8s_values_task_runners.taskRunners.customConfig.configMapKey)
+    error_message = "The ConfigMap must carry the key the chart mounts."
+  }
+}
+
+run "no_launcher_config_exists_with_task_runners_off" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled       = false
+    n8n_task_runner_python_enabled = false
+  }
+
+  assert {
+    condition     = length(kubernetes_config_map_v1.task_runners_config) == 0 && !contains(keys(local.k8s_values_task_runners.taskRunners), "customConfig")
+    error_message = "With task runners off there is no sidecar to configure: no launcher ConfigMap and no customConfig reference."
+  }
+}
+
+# ── N8N_PROXY_HOPS: where the value travels ─────────────────────────────────
+# Chart 2.0 sets N8N_PROXY_HOPS = 1 itself on main and the webhook processors
+# whenever an Ingress or an HTTPRoute is enabled, and refuses an env map that
+# names it (n8n.validateEnv). So the module's n8n_proxy_hops takes one of two
+# routes, and every pod type carries the input's value on either:
+#   - an Ingress or route is rendered: chartEnvOverrides.shared for main and
+#     the webhook processors, plus env.worker for the workers, which the chart
+#     gives no hop count;
+#   - none is: env.shared, which reaches all three.
+# "Rendered" is the overlay-aware local, not create_ingress: n8n_extra_helm_values
+# is merged last and can turn either on behind the module's back, or the
+# module's own Ingress off.
+
+run "proxy_hops_ride_the_chart_overrides_when_the_module_renders_an_ingress" {
+  command = plan
+
+  variables {
+    n8n_proxy_hops = 2
+  }
+
+  assert {
+    condition     = local.n8n_chart_sets_proxy_hops
+    error_message = "With create_ingress = true the chart computes N8N_PROXY_HOPS itself."
+  }
+
+  assert {
+    condition     = local.k8s_values_final.chartEnvOverrides.shared.N8N_PROXY_HOPS == "2"
+    error_message = "n8n_proxy_hops must reach main and the webhook processors through chartEnvOverrides.shared, the one door chart 2.0 offers for a name it computes."
+  }
+
+  assert {
+    condition     = local.n8n_env_worker["N8N_PROXY_HOPS"] == "2"
+    error_message = "Workers get no chart-computed hop count, so env.worker must carry the input for it to mean every pod type."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_PROXY_HOPS"))
+    error_message = "env.shared must not name N8N_PROXY_HOPS where the chart computes it: chart 2.0 fails the render on the duplicate."
+  }
+}
+
+run "proxy_hops_ride_env_shared_without_an_ingress" {
+  command = plan
+
+  variables {
+    create_ingress = false
+    n8n_proxy_hops = 2
+  }
+
+  assert {
+    condition     = !local.n8n_chart_sets_proxy_hops
+    error_message = "With no Ingress or route the chart computes nothing."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_PROXY_HOPS", null) == "2")
+    error_message = "n8n_proxy_hops must reach every pod through env.shared when the chart sets no hop count."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_PROXY_HOPS") && !contains(keys(local.k8s_values_final), "chartEnvOverrides")
+    error_message = "Neither env.worker nor chartEnvOverrides may repeat the value: env.shared already reaches the workers, and chartEnvOverrides names a chart-computed value there is none of."
+  }
+}
+
+# The overlay turns an Ingress on although create_ingress is false: the chart
+# computes the name after all.
+run "an_overlay_that_enables_the_ingress_moves_proxy_hops_to_the_overrides" {
+  command = plan
+
+  variables {
+    create_ingress        = false
+    n8n_proxy_hops        = 2
+    n8n_extra_helm_values = <<-YAML
+      ingress:
+        enabled: true
+    YAML
+  }
+
+  assert {
+    condition     = local.n8n_chart_sets_proxy_hops
+    error_message = "An overlay that enables ingress makes the chart compute N8N_PROXY_HOPS, whatever create_ingress says."
+  }
+
+  assert {
+    condition     = local.k8s_values_final.chartEnvOverrides.shared.N8N_PROXY_HOPS == "2" && local.n8n_env_worker["N8N_PROXY_HOPS"] == "2"
+    error_message = "The value must travel through chartEnvOverrides and env.worker once the overlay enables the Ingress."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_PROXY_HOPS"))
+    error_message = "env.shared must not name N8N_PROXY_HOPS once the overlay enables the Ingress."
+  }
+}
+
+# The overlay turns the module's own Ingress off: the chart computes nothing.
+run "an_overlay_that_disables_the_ingress_moves_proxy_hops_back_to_env_shared" {
+  command = plan
+
+  variables {
+    n8n_proxy_hops        = 3
+    n8n_extra_helm_values = <<-YAML
+      ingress:
+        enabled: false
+    YAML
+  }
+
+  assert {
+    condition     = !local.n8n_chart_sets_proxy_hops
+    error_message = "An overlay that disables ingress leaves the chart with nothing to compute the hop count from."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_PROXY_HOPS", null) == "3") && !contains(keys(local.n8n_env_worker), "N8N_PROXY_HOPS")
+    error_message = "With the Ingress overlaid off, env.shared must carry the value for every pod type."
+  }
+}
+
+# Deleting the key is a deletion in Helm, and the chart's own default is no
+# Ingress, so it lands on the same side as an explicit false.
+run "an_overlay_that_nulls_the_ingress_key_moves_proxy_hops_back_to_env_shared" {
+  command = plan
+
+  variables {
+    n8n_extra_helm_values = <<-YAML
+      ingress: null
+    YAML
+  }
+
+  assert {
+    condition     = !local.n8n_chart_sets_proxy_hops && nonsensitive(lookup(local.n8n_env_shared, "N8N_PROXY_HOPS", null) == "1")
+    error_message = "ingress: null deletes the module's whole Ingress block, which the chart treats as disabled."
+  }
+}
+
+# An HTTPRoute is the other thing the chart sets the hop count for.
+run "an_overlay_that_enables_an_httproute_moves_proxy_hops_to_the_overrides" {
+  command = plan
+
+  variables {
+    create_ingress        = false
+    n8n_proxy_hops        = 2
+    n8n_extra_helm_values = <<-YAML
+      httpRoute:
+        enabled: true
+    YAML
+  }
+
+  assert {
+    condition     = local.n8n_chart_sets_proxy_hops
+    error_message = "httpRoute.enabled makes the chart compute N8N_PROXY_HOPS."
+  }
+
+  assert {
+    condition     = local.k8s_values_final.chartEnvOverrides.shared.N8N_PROXY_HOPS == "2" && local.n8n_env_worker["N8N_PROXY_HOPS"] == "2"
+    error_message = "The value must travel through chartEnvOverrides and env.worker once an HTTPRoute is enabled."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_PROXY_HOPS"))
+    error_message = "env.shared must not name N8N_PROXY_HOPS once an HTTPRoute is enabled."
+  }
+}
+
+run "a_disabled_httproute_leaves_proxy_hops_in_env_shared" {
+  command = plan
+
+  variables {
+    create_ingress        = false
+    n8n_extra_helm_values = <<-YAML
+      httpRoute:
+        enabled: false
+    YAML
+  }
+
+  assert {
+    condition     = !local.n8n_chart_sets_proxy_hops && nonsensitive(lookup(local.n8n_env_shared, "N8N_PROXY_HOPS", null) == "1")
+    error_message = "httpRoute.enabled = false must not move the hop count out of env.shared."
+  }
+}
+
+# The name stays reserved on every route: the module writes it itself.
+run "proxy_hops_stay_reserved_without_an_ingress" {
+  command = plan
+
+  variables {
+    create_ingress = false
+    n8n_extra_env  = [{ name = "N8N_PROXY_HOPS", value = "3" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+# ── The webhook Ingress block ───────────────────────────────────────────────
+# Chart 2.0 renamed ingress.webhookProcessor to ingress.webhook, gave it no
+# `enabled` and dropped ingress.sticky. A retired key is not ignored: the chart
+# schema rejects it at install time.
+
+run "the_ingress_values_carry_no_retired_keys" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_ingress.ingress), "webhookProcessor") && !contains(keys(local.k8s_values_ingress.ingress), "sticky")
+    error_message = "ingress.webhookProcessor and ingress.sticky were removed in chart 2.0."
+  }
+
+  assert {
+    condition     = sort(keys(local.k8s_values_ingress.ingress.webhook)) == tolist(["annotations", "className", "tls"])
+    error_message = "ingress.webhook must carry exactly className, annotations and tls."
+  }
+
+  assert {
+    condition = (
+      local.k8s_values_ingress.ingress.webhook.annotations == local.k8s_values_ingress.ingress.annotations &&
+      local.k8s_values_ingress.ingress.webhook.className == local.k8s_values_ingress.ingress.className
+    )
+    error_message = "The chart's webhook Ingress does not inherit ingress.annotations or ingress.className when it has its own block, so both must repeat the main Ingress's."
+  }
+}
+
+# ── Redis TLS ───────────────────────────────────────────────────────────────
+# Chart 2.0 computes QUEUE_BULL_REDIS_TLS from redis.tls, and fails the render if
+# an env map names it too.
+
+run "redis_tls_is_unset_by_default" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_redis.redis), "tls")
+    error_message = "redis.tls must be omitted unless a caller-supplied endpoint is declared to speak TLS."
+  }
+}
+
+run "redis_tls_stays_unset_for_the_in_cluster_valkey" {
+  command = plan
+
+  variables {
+    redis_backend                    = "valkey"
+    redis_transit_encryption_enabled = true
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_redis.redis), "tls")
+    error_message = "redis_transit_encryption_enabled is an assertion about an external endpoint: the in-cluster Valkey Service does not speak TLS, so redis.tls must stay unset."
+  }
+}
+
+run "redis_tls_stays_unset_for_a_plaintext_external_endpoint" {
+  command = plan
+
+  variables {
+    redis_backend = "external"
+    redis_host    = "redis.internal.example.com"
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_redis.redis), "tls")
+    error_message = "An external endpoint not declared to speak TLS must render no redis.tls."
+  }
+}
+
+# ── Network policy egress ───────────────────────────────────────────────────
+# Chart 2.0 renders networkPolicy.egress as given and, left empty, allows all
+# egress, where chart 1.x always wrote DNS, the database port, the Redis port and
+# 443. The module sends those four rules itself, so enabling the policy keeps
+# meaning what it has always meant, and sends them whether or not the policy is
+# on so that flipping the input alone is enough.
+
+run "the_network_policy_egress_is_the_four_port_allowlist" {
+  command = plan
+
+  assert {
+    condition     = local.k8s_values_network_policy.networkPolicy.enabled == false
+    error_message = "The policy stays off by default."
+  }
+
+  assert {
+    condition     = length(local.k8s_values_network_policy.networkPolicy.egress) == 4
+    error_message = "The egress list must carry the four rules whether or not the policy is on."
+  }
+
+  assert {
+    condition = (
+      length(local.k8s_values_network_policy.networkPolicy.egress[0].ports) == 2 &&
+      local.k8s_values_network_policy.networkPolicy.egress[0].ports[0] == { protocol = "UDP", port = 53 } &&
+      local.k8s_values_network_policy.networkPolicy.egress[0].ports[1] == { protocol = "TCP", port = 53 }
+    )
+    error_message = "The first rule must allow DNS over both UDP and TCP."
+  }
+
+  assert {
+    condition     = [for r in slice(local.k8s_values_network_policy.networkPolicy.egress, 1, 4) : r.ports[0].port] == [5432, 6379, 443]
+    error_message = "The other rules must allow the database port, the Redis port and 443, in that order."
+  }
+
+  # A rule with no `to` matches every destination: the policy is a port
+  # allowlist, which is what the variable's description promises.
+  assert {
+    condition     = alltrue([for r in local.k8s_values_network_policy.networkPolicy.egress : !contains(keys(r), "to") && alltrue([for p in r.ports : p.protocol == "UDP" || p.protocol == "TCP"])])
+    error_message = "Every egress rule must name ports only, with no destination selector."
+  }
+}
+
+run "the_network_policy_egress_follows_the_external_endpoints" {
+  command = plan
+
+  variables {
+    postgres_backend = "external"
+    db_host          = "postgres.internal.example.com"
+    db_port          = 6432
+    db_user          = "n8n_app"
+    db_name          = "n8n_prod"
+    db_password      = "not-a-real-password"
+    redis_backend    = "external"
+    redis_host       = "redis.internal.example.com"
+    redis_port       = 6380
+  }
+
+  assert {
+    condition     = [for r in slice(local.k8s_values_network_policy.networkPolicy.egress, 1, 4) : r.ports[0].port] == [6432, 6380, 443]
+    error_message = "The database and Redis rules must follow db_port and redis_port on the external paths."
+  }
+}
+
+run "the_network_policy_egress_follows_overlay_moved_ports" {
+  command = plan
+
+  variables {
+    n8n_extra_helm_values = <<-YAML
+      database:
+        port: 6543
+      redis:
+        port: 6381
+    YAML
+  }
+
+  assert {
+    condition     = [for r in slice(local.k8s_values_network_policy.networkPolicy.egress, 1, 4) : r.ports[0].port] == [6543, 6381, 443]
+    error_message = "An overlay that moves database.port or redis.port moves the ports n8n connects to, so the allowlist must follow it or the policy blocks the release's own backing services."
+  }
+}
+
+# ── Webhook and editor URLs are always set ──────────────────────────────────
+# Chart 2.0 no longer reads N8N_HOST or N8N_PROTOCOL from the core Secret, and
+# computes N8N_WEBHOOK_URL and N8N_EDITOR_BASE_URL from webhook.url and
+# editor.url alone. With no Ingress host for it to fall back to, n8n would have
+# nothing to build either from, so the module sets both on every topology.
+
+run "webhook_and_editor_urls_are_set_when_the_caller_owns_routing" {
+  command = plan
+
+  variables {
+    create_ingress = false
+  }
+
+  assert {
+    condition     = local.k8s_values_final.webhook.url == "https://n8n.test.example.com" && local.k8s_values_final.editor.url == "https://n8n.test.example.com"
+    error_message = "With create_ingress = false both URLs must still reach the chart, from n8n_domain over https."
+  }
+}
+
+# The routed host moves both URLs when the module owns the Ingress: n8n is
+# reachable there, not at n8n_domain.
+run "a_routed_ingress_host_moves_both_urls" {
+  command = plan
+
+  variables {
+    k8s_ingress_host = "routed.test.example.com"
+    n8n_domain       = "canonical.test.example.com"
+  }
+
+  assert {
+    condition     = local.k8s_values_webhook.webhook.url == "https://routed.test.example.com" && local.k8s_values_editor.editor.url == "https://routed.test.example.com"
+    error_message = "With the module's Ingress on, k8s_ingress_host is where n8n is reachable, so both URLs follow it."
+  }
+}
+
+# n8n_webhook_url moves only the webhook half, so the OAuth redirect URI stays on
+# the editor host even with the module's own Ingress rendering.
+run "a_webhook_url_override_leaves_the_editor_url_on_the_ingress_host" {
+  command = plan
+
+  variables {
+    n8n_webhook_url = "https://hooks.test.example.com"
+  }
+
+  assert {
+    condition     = local.k8s_values_webhook.webhook.url == "https://hooks.test.example.com" && local.k8s_values_editor.editor.url == "https://n8n.test.example.com"
+    error_message = "n8n_webhook_url must move webhook.url alone: editor.url stays on the host serving the editor."
+  }
+}
+
+# ── Filesystem binary data: the mode is a ConfigMap reference ───────────────
+# Chart 2.0 refuses N8N_DEFAULT_BINARY_DATA_MODE = filesystem as a literal in any
+# env map in queue mode, because it cannot tell that the pods share a disk. The
+# module has already checked that (n8n_binary_data_mode demands a writable
+# mount covering the path), so the value goes in as a configMapKeyRef into a
+# ConfigMap that exists in this mode only; a reference holds no value the chart
+# can read.
+
+run "filesystem_binary_data_mode_is_a_configmap_reference_not_a_literal" {
+  command = plan
+
+  variables {
+    n8n_binary_data_mode = "filesystem"
+    n8n_binary_data_path = "/opt/n8n-shared"
+
+    n8n_extra_volumes = [{
+      name                    = "shared"
+      persistent_volume_claim = { claim_name = "n8n-shared" }
+    }]
+
+    n8n_extra_volume_mounts = [{
+      name       = "shared"
+      mount_path = "/opt/n8n-shared"
+      read_only  = false
+    }]
+  }
+
+  assert {
+    condition = nonsensitive(lookup(local.n8n_env_shared, "N8N_DEFAULT_BINARY_DATA_MODE", null) == {
+      configMapKeyRef = {
+        name = "n8n-binary-data"
+        key  = "N8N_DEFAULT_BINARY_DATA_MODE"
+      }
+    })
+    error_message = "The mode must reach env.shared as a configMapKeyRef, the only form chart 2.0 accepts for filesystem in queue mode."
+  }
+
+  assert {
+    condition     = nonsensitive(alltrue([for name, value in local.n8n_env_shared : value != "filesystem"]))
+    error_message = "No env.shared value may be the literal \"filesystem\": chart 2.0 fails the render on it."
+  }
+
+  assert {
+    condition     = length(kubernetes_config_map_v1.n8n_binary_data) == 1
+    error_message = "Filesystem mode must create the ConfigMap the reference points at."
+  }
+
+  assert {
+    condition = (
+      kubernetes_config_map_v1.n8n_binary_data[0].metadata[0].name == "n8n-binary-data" &&
+      length(kubernetes_config_map_v1.n8n_binary_data[0].data) == 1 &&
+      kubernetes_config_map_v1.n8n_binary_data[0].data["N8N_DEFAULT_BINARY_DATA_MODE"] == "filesystem"
+    )
+    error_message = "The ConfigMap must be the one the reference names and must carry the referenced key with the value \"filesystem\"."
+  }
+
+  # Both names are env.shared's alone: env.worker would silently win over them.
+  assert {
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_DEFAULT_BINARY_DATA_MODE") && !contains(keys(local.n8n_env_worker), "N8N_STORAGE_PATH") && !contains(keys(local.n8n_env_task_runner), "N8N_DEFAULT_BINARY_DATA_MODE")
+    error_message = "The binary data settings must live in env.shared only."
+  }
+}
+
+run "database_binary_data_mode_creates_no_configmap" {
+  command = plan
+
+  assert {
+    condition     = length(kubernetes_config_map_v1.n8n_binary_data) == 0
+    error_message = "Database mode (the default) renders no mode reference, so it must create no ConfigMap for one."
+  }
+}
+
+# ── OTLP headers from a Secret ──────────────────────────────────────────────
+# The headers usually carry a credential, which the literal input persists in
+# state, the Helm release and (chart 2.0 renders literal env.shared values into
+# a ConfigMap) a ConfigMap anyone in the namespace can read. The Secret
+# reference keeps it out of all three: chart 2.0 puts a reference in the
+# container's explicit env list, never in the ConfigMap.
+
+run "otlp_headers_render_nothing_by_default" {
+  command = plan
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_OTEL_EXPORTER_OTLP_HEADERS"))
+    error_message = "With both header inputs null and tracing off, no header variable may render."
+  }
+}
+
+run "otlp_headers_secret_ref_renders_a_secret_key_ref" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers" }
+  }
+
+  assert {
+    condition = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == {
+      secretKeyRef = {
+        name = "n8n-otel-headers"
+        key  = "headers"
+      }
+    })
+    error_message = "The headers must reach env.shared as a secretKeyRef whose key defaults to \"headers\"."
+  }
+}
+
+run "otlp_headers_secret_ref_honours_a_custom_key" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = "authorization" }
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == { secretKeyRef = { name = "n8n-otel-headers", key = "authorization" } })
+    error_message = "A custom key must reach the reference."
+  }
+}
+
+run "otlp_headers_literal_still_renders_a_string" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled               = true
+    n8n_otel_exporter_otlp_headers = "authorization=Bearer not-a-real-token"
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == "authorization=Bearer not-a-real-token")
+    error_message = "The literal input must keep rendering the header string unchanged."
+  }
+}
+
+run "otlp_headers_are_ignored_while_tracing_is_off" {
+  command = plan
+
+  variables {
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers" }
+  }
+
+  # The tuning check fires: staging a header reference before flipping the
+  # master switch is legitimate, so it warns rather than fails.
+  expect_failures = [check.otel_tuning_requires_master_switch]
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_OTEL_EXPORTER_OTLP_HEADERS"))
+    error_message = "With n8n_otel_enabled = false no OTLP variable may render, the header reference included."
+  }
+}
+
+run "otlp_headers_literal_and_secret_ref_are_mutually_exclusive" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers            = "authorization=Bearer not-a-real-token"
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers" }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_an_invalid_secret_name" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "Not_A_Valid_Name" }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_a_secret_name_over_253_characters" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = join(".", [for i in range(5) : join("", [for j in range(60) : "a"])]) }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_accepts_a_dotted_secret_name" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "team-a.otel-headers" }
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == { secretKeyRef = { name = "team-a.otel-headers", key = "headers" } })
+    error_message = "A multi-label DNS-1123 subdomain is a valid Secret name."
+  }
+}
+
+# Kubernetes rejects these as ConfigMap/Secret data keys even though they match
+# the character set.
+run "otlp_headers_secret_ref_rejects_a_dot_dot_key" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = ".." }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_a_single_dot_key" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = "." }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_a_key_starting_with_two_dots" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = "..headers" }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_accepts_a_dotted_key" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = "otlp.headers" }
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == { secretKeyRef = { name = "n8n-otel-headers", key = "otlp.headers" } })
+    error_message = "A dotted key is a valid Secret key."
+  }
+}
+
+run "otlp_headers_secret_ref_rejects_an_invalid_key" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = "has space" }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_a_key_over_253_characters" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers", key = join("", [for i in range(254) : "k"]) }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+# Reserved on both inputs, with the rest of the OTLP family.
+run "the_otlp_headers_name_cannot_ride_the_env_escape_hatch" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_OTEL_EXPORTER_OTLP_HEADERS", value = "authorization=Bearer x" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_otlp_headers_name_cannot_ride_the_secret_backed_escape_hatch" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "N8N_OTEL_EXPORTER_OTLP_HEADERS", secret_name = "s", secret_key = "k" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+# ── Reserved names after the move to env maps ───────────────────────────────
+# N8N_HOST and N8N_PROTOCOL are free: neither the module nor chart 2.0 puts
+# either on a pod any more (the core Secret still holds both, for a rollback
+# only), so a caller who needs them has nothing to collide with. The names chart
+# 2.0 computes from the module's executions.* and config values are reserved,
+# because an env map naming one fails the Helm render, and merge() would
+# otherwise let a caller's value silently replace one the module writes.
+
+run "n8n_host_and_protocol_are_free_for_the_escape_hatch" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [
+      { name = "N8N_HOST", value = "n8n.internal.example.com" },
+      { name = "N8N_PROTOCOL", value = "https" },
+    ]
+  }
+
+  assert {
+    condition     = !contains(local.n8n_managed_env_names, "N8N_HOST") && !contains(local.n8n_managed_env_names, "N8N_PROTOCOL")
+    error_message = "N8N_HOST and N8N_PROTOCOL must not be reserved: chart 2.0 never sets them on a pod."
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_HOST", null) == "n8n.internal.example.com" && lookup(local.n8n_env_shared, "N8N_PROTOCOL", null) == "https")
+    error_message = "Both names must reach env.shared when a caller sets them."
+  }
+}
+
+run "n8n_host_is_free_in_the_secret_backed_input_too" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "N8N_HOST", secret_name = "hosts", secret_key = "n8n" }]
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_HOST", null) == { secretKeyRef = { name = "hosts", key = "n8n" } })
+    error_message = "N8N_HOST must be settable from a Secret as well."
+  }
+}
+
+# Each exact name the move added to the reserved list, asserted as membership
+# so that dropping any one fails here, and end to end below for the names a
+# caller is most likely to try.
+run "the_names_chart_2_0_computes_are_reserved" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for name in [
+        "EXECUTIONS_TIMEOUT",
+        "EXECUTIONS_TIMEOUT_MAX",
+        "EXECUTIONS_DATA_PRUNE",
+        "EXECUTIONS_DATA_MAX_AGE",
+        "EXECUTIONS_DATA_PRUNE_MAX_COUNT",
+        "EXECUTIONS_DATA_HARD_DELETE_BUFFER",
+        "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL",
+        "EXECUTIONS_DATA_PRUNE_SOFT_DELETE_INTERVAL",
+        "N8N_DEPLOYMENT_ARTIFACT",
+        "N8N_GRACEFUL_SHUTDOWN_TIMEOUT",
+        "N8N_WEBHOOK_URL",
+        "N8N_EDITOR_BASE_URL",
+        "N8N_PORT",
+        "N8N_PROXY_HOPS",
+        "EXECUTIONS_MODE",
+        "N8N_DISABLE_PRODUCTION_MAIN_PROCESS",
+        "TZ",
+      ] : contains(local.n8n_managed_env_names, name)
+    ])
+    error_message = "Every name chart 2.0 computes from the module's values must be in n8n_managed_env_names."
+  }
+
+  # Retired with n8n 3.0 and chart 2.0.0: nothing sets them, and either only
+  # brings back the deprecation warning n8n logs while it is set.
+  assert {
+    condition     = contains(local.n8n_managed_env_names, "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS") && contains(local.n8n_managed_env_names, "N8N_NATIVE_PYTHON_RUNNER")
+    error_message = "The two retired names must stay reserved so they cannot bring the deprecation warning back."
+  }
+}
+
+run "executions_timeout_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "EXECUTIONS_TIMEOUT", value = "3600" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "executions_timeout_max_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "EXECUTIONS_TIMEOUT_MAX", value = "7200" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "executions_data_prune_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "EXECUTIONS_DATA_PRUNE", value = "false" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "executions_data_max_age_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "EXECUTIONS_DATA_MAX_AGE", value = "72" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "executions_data_prune_max_count_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "EXECUTIONS_DATA_PRUNE_MAX_COUNT", value = "100" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_deployment_artifact_name_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_DEPLOYMENT_ARTIFACT", value = "custom" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_graceful_shutdown_name_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_GRACEFUL_SHUTDOWN_TIMEOUT", value = "30" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_graceful_shutdown_name_is_rejected_from_the_secret_backed_input" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "N8N_GRACEFUL_SHUTDOWN_TIMEOUT", secret_name = "s", secret_key = "k" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+run "the_retired_offload_name_is_still_rejected" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS", value = "true" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_retired_native_python_name_is_still_rejected" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_NATIVE_PYTHON_RUNNER", value = "true" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_webhook_and_editor_url_names_are_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_EDITOR_BASE_URL", value = "https://editor.example.com" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "the_port_name_is_rejected_from_extra_env" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_PORT", value = "8080" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+# Every name the module can write into an env map is reserved, with every
+# optional input that writes one switched on at once. The run is not allowed to
+# be vacuous: the second assertion names a name per input and requires each.
+run "every_name_the_module_can_render_into_an_env_map_is_reserved" {
+  command = plan
+
+  variables {
+    n8n_timezone                                = "Europe/London"
+    n8n_payload_size_max                        = 30
+    n8n_log_level                               = "debug"
+    n8n_metrics_enabled                         = true
+    n8n_diagnostics_enabled                     = false
+    n8n_unverified_packages_enabled             = true
+    n8n_compression_max_decompressed_size_bytes = 1073741824
+    n8n_compression_max_zip_entries             = 250
+    n8n_community_packages_registry             = "https://registry.npmjs.org"
+    n8n_node_max_old_space_size_mb              = 3072
+    n8n_reinstall_missing_packages              = true
+    n8n_webhook_cpu_request                     = "800m"
+    n8n_webhook_cpu_limit                       = "1500m"
+    n8n_webhook_memory_request                  = "1Gi"
+    n8n_webhook_memory_limit                    = "2Gi"
+    n8n_task_runner_timeout                     = 300
+    n8n_execution_concurrency_limit             = 25
+    db_postgresdb_ssl_enabled                   = true
+    db_postgresdb_connection_timeout_ms         = 30000
+    db_ping_timeout_ms                          = 8000
+    db_ping_interval_seconds                    = 5
+    redis_key_prefix                            = "tenant-a"
+
+    n8n_image_repository       = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag              = "3.4.1-custom"
+    n8n_task_runner_image_tag  = "3.4.1"
+    n8n_custom_extensions_path = "/opt/n8n-nodes"
+
+    n8n_credentials_overwrite_secret_ref = { name = "n8n-credentials-overwrite" }
+
+    n8n_extra_ca_pem = <<-PEM
+      -----BEGIN CERTIFICATE-----
+      MIIBtest1234567890aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      -----END CERTIFICATE-----
+    PEM
+
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_endpoint           = "http://otel-collector:4318"
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers" }
+    n8n_otel_exporter_service_name            = "n8n"
+    n8n_otel_traces_sample_rate               = 0.25
+    n8n_otel_traces_include_node_spans        = false
+    n8n_otel_traces_inject_outbound           = true
+    n8n_otel_traces_production_only           = true
+
+    n8n_smtp = {
+      host   = "mail.test.example.com"
+      sender = "n8n@test.example.com"
+      user   = "n8n@test.example.com"
+      password_secret_ref = {
+        name = "smtp-credentials"
+      }
+    }
+
+    n8n_binary_data_mode = "filesystem"
+    n8n_binary_data_path = "/opt/n8n-shared"
+
+    n8n_extra_volumes = [{
+      name                    = "shared"
+      persistent_volume_claim = { claim_name = "n8n-shared" }
+    }]
+
+    n8n_extra_volume_mounts = [{
+      name       = "shared"
+      mount_path = "/opt/n8n-shared"
+      read_only  = false
+    }]
+  }
+
+  # Two names are guarded by a validation on their own input instead of by the
+  # list, because they are reserved only while that input is set: the existing
+  # runs that expect failures on var.n8n_extra_ca_pem (NODE_EXTRA_CA_CERTS) and
+  # var.n8n_credentials_overwrite_secret_ref (CREDENTIALS_OVERWRITE_DATA_FILE)
+  # cover those.
+  assert {
+    condition = nonsensitive(alltrue([
+      for name in concat(keys(local.n8n_env_shared), keys(local.n8n_env_worker), keys(local.n8n_env_task_runner)) :
+      contains(local.n8n_managed_env_names, name) ||
+      contains(["NODE_EXTRA_CA_CERTS", "CREDENTIALS_OVERWRITE_DATA_FILE"], name) ||
+      anytrue([for p in local.n8n_managed_env_prefixes : startswith(name, p)])
+    ]))
+    error_message = "A name the module writes into env.shared, env.worker or env.taskRunner is neither reserved nor under a managed prefix, so n8n_extra_env could set it a second time."
+  }
+
+  assert {
+    condition = nonsensitive(length(setsubtract(toset([
+      "GENERIC_TIMEZONE", "N8N_PAYLOAD_SIZE_MAX", "N8N_LOG_LEVEL", "N8N_METRICS", "N8N_DIAGNOSTICS_ENABLED",
+      "N8N_UNVERIFIED_PACKAGES_ENABLED", "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES", "N8N_COMMUNITY_PACKAGES_REGISTRY",
+      "NODE_OPTIONS", "N8N_REINSTALL_MISSING_PACKAGES", "N8N_RUNNERS_TASK_TIMEOUT", "DB_POSTGRESDB_SSL_ENABLED",
+      "DB_PING_TIMEOUT_MS", "N8N_REDIS_KEY_PREFIX", "N8N_CUSTOM_EXTENSIONS", "CREDENTIALS_OVERWRITE_DATA_FILE",
+      "NODE_EXTRA_CA_CERTS", "N8N_OTEL_ENABLED", "N8N_OTEL_EXPORTER_OTLP_HEADERS", "N8N_SMTP_HOST", "N8N_SMTP_PASS",
+      "N8N_DEFAULT_BINARY_DATA_MODE", "N8N_STORAGE_PATH",
+    ]), toset(keys(local.n8n_env_shared)))) == 0)
+    error_message = "The run must turn on at least one input per module-written family, or it proves nothing about the reserved list."
+  }
+
+  assert {
+    condition     = nonsensitive(contains(keys(local.n8n_env_worker), "N8N_CONCURRENCY_PRODUCTION_LIMIT") && contains(keys(local.n8n_env_task_runner), "N8N_RUNNERS_TASK_TIMEOUT"))
+    error_message = "env.worker and env.taskRunner must be exercised too."
+  }
+}
+
+# ── The env maps are disjoint ───────────────────────────────────────────────
+# env.worker silently wins over a same-named env.shared key, so the module keeps
+# each name in exactly one of the maps.
+run "the_shared_and_worker_env_maps_never_repeat_a_name" {
+  command = plan
+
+  variables {
+    n8n_execution_concurrency_limit = 25
+    n8n_task_runner_timeout         = 300
+  }
+
+  assert {
+    condition     = nonsensitive(length(setintersection(toset(keys(local.n8n_env_shared)), toset(keys(local.n8n_env_worker)))) == 0)
+    error_message = "A name in both env.shared and env.worker would be resolved by chart precedence rather than by the module's intent."
+  }
+}
+
+# ── The webhook processor HPA on chart 2.0 ──────────────────────────────────
+# The chart's own webhook HPA is skipped by chart 2.0 only where KEDA scales the
+# webhook processors, which this module never asks for. So on the KEDA path the
+# module creates its own HPA and has to switch the chart's off, or two controllers
+# would own one Deployment. The chart's HPA template has no behavior block and
+# its schema rejects the key.
+
+run "the_chart_webhook_hpa_is_off_on_the_keda_path" {
+  command = plan
+
+  variables {
+    k8s_keda_installed = true
+  }
+
+  assert {
+    condition     = local.k8s_values_hpa.hpa.webhookProcessor.enabled == false
+    error_message = "With KEDA attested the module's own webhook HPA is the autoscaler; the chart's must be off or two controllers fight over the replica count."
+  }
+
+  assert {
+    condition     = length(kubernetes_horizontal_pod_autoscaler_v2.n8n_webhook_processor) == 1
+    error_message = "The module's webhook HPA must exist on the KEDA path."
+  }
+}
+
+run "the_chart_webhook_hpa_follows_the_input_off_the_keda_path" {
+  command = plan
+
+  variables {
+    n8n_webhook_hpa_enabled = false
+  }
+
+  assert {
+    condition     = local.k8s_values_hpa.hpa.webhookProcessor.enabled == false && length(kubernetes_horizontal_pod_autoscaler_v2.n8n_webhook_processor) == 0
+    error_message = "n8n_webhook_hpa_enabled = false must leave no webhook autoscaler of the module's or the chart's."
+  }
+}
+
+run "the_chart_webhook_hpa_values_carry_no_behavior_block" {
+  command = plan
+
+  variables {
+    n8n_webhook_hpa_scale_up_stabilization_window_seconds = 300
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_hpa.hpa.webhookProcessor), "behavior")
+    error_message = "hpa.webhookProcessor.behavior is rejected by chart 2.0's schema; the stabilization window reaches only the HPA the module creates on the KEDA path."
+  }
+
+  assert {
+    condition     = sort(keys(local.k8s_values_hpa.hpa.webhookProcessor)) == tolist(["enabled", "maxReplicas", "minReplicas", "targetCPUUtilizationPercentage"])
+    error_message = "hpa.webhookProcessor must carry exactly enabled and the three bounds the chart reads."
+  }
+}
+
+# ── No retired chart 1.x key is rendered ────────────────────────────────────
+# Chart 2.0 fails the install on every key its n8n.retiredKeys list names
+# (templates/_helpers.tpl) that a values file still sets, and rejects any other
+# unknown key through its schema, so a stale key is not ignored: it stops the
+# release. The two runs below turn on every input that writes into the values
+# tree, on the default backends and on the external ones, and require that none
+# of the retired paths appears anywhere in it.
+
+run "no_retired_chart_1_x_key_is_rendered_on_the_default_backends" {
+  command = plan
+
+  variables {
+    n8n_timezone                                = "Europe/London"
+    n8n_payload_size_max                        = 30
+    n8n_log_level                               = "debug"
+    n8n_metrics_enabled                         = true
+    n8n_diagnostics_enabled                     = false
+    n8n_unverified_packages_enabled             = true
+    n8n_compression_max_decompressed_size_bytes = 1073741824
+    n8n_compression_max_zip_entries             = 250
+    n8n_community_packages_registry             = "https://registry.npmjs.org"
+    n8n_node_max_old_space_size_mb              = 3072
+    n8n_reinstall_missing_packages              = true
+    n8n_webhook_cpu_request                     = "800m"
+    n8n_webhook_cpu_limit                       = "1500m"
+    n8n_webhook_memory_request                  = "1Gi"
+    n8n_webhook_memory_limit                    = "2Gi"
+    n8n_task_runner_timeout                     = 300
+    n8n_execution_concurrency_limit             = 25
+    db_postgresdb_ssl_enabled                   = true
+    db_postgresdb_connection_timeout_ms         = 30000
+    db_ping_timeout_ms                          = 8000
+    db_ping_interval_seconds                    = 5
+    redis_key_prefix                            = "tenant-a"
+
+    n8n_image_repository       = "ghcr.io/example/n8n-with-nodes"
+    n8n_image_tag              = "3.4.1-custom"
+    n8n_task_runner_image_tag  = "3.4.1"
+    n8n_custom_extensions_path = "/opt/n8n-nodes"
+
+    n8n_credentials_overwrite_secret_ref = { name = "n8n-credentials-overwrite" }
+
+    n8n_extra_ca_pem = <<-PEM
+      -----BEGIN CERTIFICATE-----
+      MIIBtest1234567890aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      -----END CERTIFICATE-----
+    PEM
+
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_endpoint           = "http://otel-collector:4318"
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = "n8n-otel-headers" }
+    n8n_otel_exporter_service_name            = "n8n"
+    n8n_otel_traces_sample_rate               = 0.25
+    n8n_otel_traces_include_node_spans        = false
+    n8n_otel_traces_inject_outbound           = true
+    n8n_otel_traces_production_only           = true
+
+    n8n_smtp = {
+      host   = "mail.test.example.com"
+      sender = "n8n@test.example.com"
+      user   = "n8n@test.example.com"
+      password_secret_ref = {
+        name = "smtp-credentials"
+      }
+    }
+
+    n8n_binary_data_mode = "filesystem"
+    n8n_binary_data_path = "/opt/n8n-shared"
+
+    n8n_extra_volumes = [{
+      name                    = "shared"
+      persistent_volume_claim = { claim_name = "n8n-shared" }
+    }]
+
+    n8n_extra_volume_mounts = [{
+      name       = "shared"
+      mount_path = "/opt/n8n-shared"
+      read_only  = false
+    }]
+  }
+
+  assert {
+    condition = alltrue([
+      !can(local.k8s_values_final.config.extraEnv),
+      !can(local.k8s_values_final.config.extraEnvFrom),
+      !can(local.k8s_values_final.database.ssl.key),
+      !can(local.k8s_values_final.database.useExternal),
+      !can(local.k8s_values_final.executions.concurrency),
+      !can(local.k8s_values_final.executions.extraEnv),
+      !can(local.k8s_values_final.ingress.sticky),
+      !can(local.k8s_values_final.ingress.webhookProcessor),
+      !can(local.k8s_values_final.queueMode.workerExtraEnv),
+      !can(local.k8s_values_final.redis.extraEnv),
+      !can(local.k8s_values_final.redis.useExternal),
+      !can(local.k8s_values_final.redis.worker.maxStalledCount),
+      !can(local.k8s_values_final.s3),
+      !can(local.k8s_values_final.secretRefs.env),
+      !can(local.k8s_values_final.securityContext),
+      !can(local.k8s_values_final.serviceAccount.awsRoleArn),
+      !can(local.k8s_values_final.taskRunners.authToken.value),
+      !can(local.k8s_values_final.taskRunners.broker),
+      !can(local.k8s_values_final.taskRunners.extraEnv),
+      !can(local.k8s_values_final.taskRunners.nativePythonRunner),
+      !can(local.k8s_values_final.webhook.extraEnv),
+      !can(local.k8s_values_final.webhook.timeout),
+      !can(local.k8s_values_final.webhookProcessor.extraEnv),
+    ])
+    error_message = "A key chart 2.0 retired reached the values tree: it fails the install rather than being ignored. See n8n.retiredKeys in the chart's templates/_helpers.tpl for each replacement."
+  }
+}
+
+run "no_retired_chart_1_x_key_is_rendered_on_the_external_backends" {
+  command = plan
+
+  variables {
+    postgres_backend                      = "external"
+    db_host                               = "postgres.internal.example.com"
+    db_user                               = "n8n_app"
+    db_name                               = "n8n_prod"
+    db_password                           = "not-a-real-password"
+    db_postgresdb_ssl_enabled             = true
+    db_postgresdb_ssl_reject_unauthorized = true
+    db_postgresdb_ssl_ca_pem              = "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----"
+
+    redis_backend                    = "external"
+    redis_host                       = "redis.internal.example.com"
+    redis_username                   = "n8n"
+    redis_auth_token                 = "not-a-real-token"
+    redis_transit_encryption_enabled = true
+    redis_key_prefix                 = "tenant-a"
+
+    k8s_keda_installed                = true
+    n8n_network_policy_enabled        = true
+    n8n_queue_worker_lock_duration    = 20000
+    n8n_queue_worker_lock_renew_time  = 5000
+    n8n_queue_worker_stalled_interval = 15000
+    n8n_redis_timeout_threshold       = 20000
+  }
+
+  assert {
+    condition = alltrue([
+      !can(local.k8s_values_final.config.extraEnv),
+      !can(local.k8s_values_final.config.extraEnvFrom),
+      !can(local.k8s_values_final.database.ssl.key),
+      !can(local.k8s_values_final.database.useExternal),
+      !can(local.k8s_values_final.executions.concurrency),
+      !can(local.k8s_values_final.executions.extraEnv),
+      !can(local.k8s_values_final.ingress.sticky),
+      !can(local.k8s_values_final.ingress.webhookProcessor),
+      !can(local.k8s_values_final.queueMode.workerExtraEnv),
+      !can(local.k8s_values_final.redis.extraEnv),
+      !can(local.k8s_values_final.redis.useExternal),
+      !can(local.k8s_values_final.redis.worker.maxStalledCount),
+      !can(local.k8s_values_final.s3),
+      !can(local.k8s_values_final.secretRefs.env),
+      !can(local.k8s_values_final.securityContext),
+      !can(local.k8s_values_final.serviceAccount.awsRoleArn),
+      !can(local.k8s_values_final.taskRunners.authToken.value),
+      !can(local.k8s_values_final.taskRunners.broker),
+      !can(local.k8s_values_final.taskRunners.extraEnv),
+      !can(local.k8s_values_final.taskRunners.nativePythonRunner),
+      !can(local.k8s_values_final.webhook.extraEnv),
+      !can(local.k8s_values_final.webhook.timeout),
+      !can(local.k8s_values_final.webhookProcessor.extraEnv),
+    ])
+    error_message = "A key chart 2.0 retired reached the values tree on the external backends: it fails the install rather than being ignored. See n8n.retiredKeys in the chart's templates/_helpers.tpl."
+  }
+
+  # Sanity: this run reaches the values that used to carry retired siblings, so
+  # the absence above is about the module and not about an empty tree.
+  assert {
+    condition     = local.k8s_values_final.database.ssl.enabled == true && local.k8s_values_final.redis.tls == true
+    error_message = "The external-backend run must actually render database.ssl and redis.tls."
+  }
+}
+
+# ══ n8n-io/terraform-aws-n8n#224: Helm atomic opt-in and the task timeout ════
+# Two defaults follow the chart 2.0 upgrade guide. The n8n Helm release no longer
+# rolls itself back (n8n_helm_atomic, false), and the Code node task timeout is
+# n8n's own again (n8n_task_runner_timeout, null). These runs sit apart from the
+# chart 2.0 ones above so the two changes can be committed separately.
+
+# ── n8n_helm_atomic ─────────────────────────────────────────────────────────
+# A Helm rollback restores the Kubernetes objects but never the database, so
+# rolling back automatically after a newer n8n has migrated it can leave the
+# older n8n on a schema it cannot run on: n8n 3.0's first start is one such
+# one-way migration. These are top-level helm_release arguments, known at plan,
+# unlike the values.
+
+run "helm_atomic_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = var.n8n_helm_atomic == false && helm_release.n8n.atomic == false
+    error_message = "n8n_helm_atomic must default to false, and the n8n release must follow it."
+  }
+
+  assert {
+    condition     = helm_release.n8n.cleanup_on_fail == false
+    error_message = "cleanup_on_fail must stay false whatever atomic is: Helm runs it before any rollback and it deletes every object the failed revision created, including the ConfigMaps and Secrets the updated Deployments already reference."
+  }
+}
+
+run "helm_atomic_true_turns_on_atomic_only" {
+  command = plan
+
+  variables {
+    n8n_helm_atomic = true
+    redis_backend   = "valkey"
+  }
+
+  assert {
+    condition     = helm_release.n8n.atomic == true
+    error_message = "n8n_helm_atomic = true must reach the n8n release's atomic argument."
+  }
+
+  assert {
+    condition     = helm_release.n8n.cleanup_on_fail == false
+    error_message = "n8n_helm_atomic must not switch cleanup_on_fail on: with atomic the rollback removes those objects anyway, so it adds nothing."
+  }
+
+  # The Valkey release is not governed by the input: it holds a queue, not a
+  # migrated database, and keeps its own atomic install.
+  assert {
+    condition     = alltrue([for r in helm_release.valkey : r.atomic && r.cleanup_on_fail])
+    error_message = "n8n_helm_atomic must leave helm_release.valkey atomic with cleanup_on_fail."
+  }
+}
+
+# ── n8n_task_runner_timeout ─────────────────────────────────────────────────
+# n8n 3.0 lowered the Code node task timeout default to 60 seconds, and the
+# runner applies the limit as well as n8n, so a set value has to reach both: the
+# n8n containers through env.shared and the sidecar through env.taskRunner,
+# which env.shared does not reach. The module used to pin 300, n8n 2.x's
+# default, so an upgrade could not move it; it now follows n8n, and the input is
+# the lever for a caller who needs longer tasks.
+
+run "task_runner_timeout_is_left_to_n8n_by_default" {
+  command = plan
+
+  assert {
+    condition     = var.n8n_task_runner_timeout == null
+    error_message = "n8n_task_runner_timeout must default to null so n8n's own default (60 seconds on n8n 3.x) applies."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_RUNNERS_TASK_TIMEOUT"))
+    error_message = "A null timeout must omit N8N_RUNNERS_TASK_TIMEOUT from env.shared."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_task_runner), "N8N_RUNNERS_TASK_TIMEOUT")
+    error_message = "A null timeout must omit N8N_RUNNERS_TASK_TIMEOUT from env.taskRunner as well, or the runner enforces a limit n8n does not."
+  }
+
+  # The request timeout is a different setting, and keeps its own default.
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_RUNNERS_TASK_REQUEST_TIMEOUT", null) == tostring(var.n8n_task_runner_request_timeout))
+    error_message = "Leaving the task timeout null must not drop the request timeout."
+  }
+}
+
+run "task_runner_timeout_reaches_the_n8n_containers_and_the_runner_sidecar" {
+  command = plan
+
+  variables {
+    n8n_task_runner_timeout = 900
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_RUNNERS_TASK_TIMEOUT", null) == "900")
+    error_message = "n8n_task_runner_timeout must reach env.shared, which every n8n container loads."
+  }
+
+  assert {
+    condition     = local.n8n_env_task_runner["N8N_RUNNERS_TASK_TIMEOUT"] == "900"
+    error_message = "n8n_task_runner_timeout must reach env.taskRunner: env.shared does not reach the runner sidecar, which applies the limit too."
+  }
+
+  assert {
+    condition     = !contains(keys(local.n8n_env_worker), "N8N_RUNNERS_TASK_TIMEOUT")
+    error_message = "The timeout must not repeat in env.worker, which would shadow env.shared without saying so."
+  }
+}
+
+# Callers who relied on the old pin set it themselves.
+run "task_runner_timeout_accepts_the_old_module_default" {
+  command = plan
+
+  variables {
+    n8n_task_runner_timeout = 300
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_RUNNERS_TASK_TIMEOUT", null) == "300") && local.n8n_env_task_runner["N8N_RUNNERS_TASK_TIMEOUT"] == "300"
+    error_message = "300 must still be expressible, in both env maps."
+  }
+}
+
+run "task_runner_timeout_renders_nothing_with_task_runners_off" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = false
+    n8n_task_runner_timeout  = 300
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "N8N_RUNNERS_TASK_TIMEOUT")) && !contains(keys(local.n8n_env_task_runner), "N8N_RUNNERS_TASK_TIMEOUT")
+    error_message = "With task runners off there is no sidecar and nothing for the timeout to bound: neither env map may carry it."
+  }
+}
+
+run "task_runner_timeout_rejects_zero" {
+  command = plan
+
+  variables {
+    n8n_task_runner_timeout = 0
+  }
+
+  expect_failures = [var.n8n_task_runner_timeout]
+}
+
+run "task_runner_timeout_rejects_a_negative_value" {
+  command = plan
+
+  variables {
+    n8n_task_runner_timeout = -5
+  }
+
+  expect_failures = [var.n8n_task_runner_timeout]
+}
+
+# Pruning is a chart value (executions.pruning.enabled), never an env entry:
+# chart 2.0 computes EXECUTIONS_DATA_PRUNE from it and fails the render on a
+# duplicate in an env map.
+run "pruning_off_is_a_chart_value_and_not_an_env_entry" {
+  command = plan
+
+  variables {
+    n8n_pruning_enabled = false
+  }
+
+  assert {
+    condition     = local.k8s_values_final.executions.pruning.enabled == false
+    error_message = "n8n_pruning_enabled = false must reach executions.pruning.enabled."
+  }
+
+  assert {
+    condition     = nonsensitive(!contains(keys(local.n8n_env_shared), "EXECUTIONS_DATA_PRUNE")) && !contains(keys(local.n8n_env_worker), "EXECUTIONS_DATA_PRUNE")
+    error_message = "EXECUTIONS_DATA_PRUNE is computed by the chart from executions.pruning.enabled; an env entry would fail its render."
   }
 }
