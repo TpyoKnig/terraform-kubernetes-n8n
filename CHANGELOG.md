@@ -371,6 +371,14 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   `n8n-webhook-processor`), but the chart labels them `main`, `worker` and
   `webhook-processor`, so its unhealthy-pod warning matched nothing and could
   never fire. It now derives the label value from the Deployment name.
+- `n8n_image_pull_secrets`, `n8n_credentials_overwrite_secret_ref.name`,
+  `n8n_extra_env_from_secret[*].secret_name` and
+  `n8n_otel_exporter_otlp_headers_secret_ref.name` now require each
+  dot-separated Secret-name label to be 63 characters or fewer. This is a
+  stricter module contract; Kubernetes' Secret-name validation still allows
+  names up to 253 characters total. `n8n_dns_config.searches` entries now
+  require DNS labels to be 63 characters or fewer. Ports
+  n8n-io/terraform-aws-n8n#127.
 
 ## [0.5.1], Live-validation follow-ups
 
