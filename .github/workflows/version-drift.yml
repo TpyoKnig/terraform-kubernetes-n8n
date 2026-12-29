@@ -38,6 +38,10 @@ jobs:
       # complete.
       - name: run tests/scripts/check-version-drift.sh
         shell: bash
+        env:
+          # Per-run token, only so GitHub release lookups are authenticated
+          # (higher rate limit). The script sends it to api.github.com only.
+          GH_TOKEN: ${{ github.token }}
         run: tests/scripts/check-version-drift.sh | tee -a report.md "$GITHUB_STEP_SUMMARY"
 
       # The script itself never fails the build (see its own header):

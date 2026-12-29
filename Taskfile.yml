@@ -219,6 +219,11 @@ tasks:
       - ./tests/scripts/test-check-webhook-routes.sh
       - ./tests/scripts/check-webhook-routes.sh
 
+  drift-constraints:
+    desc: Offline unit test for the version-constraint evaluator check-version-drift.sh uses (requires python3).
+    cmds:
+      - ./tests/scripts/test-version-drift-constraints.sh
+
   version-drift:
     desc: >-
       Report every pinned version (Terraform providers, CI toolchain, the n8n
@@ -311,7 +316,7 @@ tasks:
     desc: >-
       Run the full local loop (fmt, validate, test, lint, banners, naming,
       inputs-reach-workload, terraform-floor, example-parity, the
-      webhook-routes unit test, docs, markdown). Mirrors every CI job except
+      webhook-routes unit test, drift-constraints, docs, markdown). Mirrors every CI job except
       checkov, test-opentofu and test-floor: checkov is a hard-fail gate in
       CI but is left out here because it needs a pinned checkov install that
       the other tasks do not (run `task checkov` separately once you have
@@ -338,5 +343,6 @@ tasks:
       - task: terraform-floor
       - task: example-parity
       - ./tests/scripts/test-check-webhook-routes.sh
+      - task: drift-constraints
       - task: docs
       - task: markdown

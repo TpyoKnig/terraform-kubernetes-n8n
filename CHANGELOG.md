@@ -136,6 +136,13 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   in `docs/troubleshooting.md`, and `true` is safe for a first install onto
   a new database (it does not undo anything n8n migrated in an existing one).
   See [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#rolling-back).
+- `tests/scripts/test-version-drift-constraints.sh`, an offline unit test for
+  `tests/scripts/lib/constraints.sh`'s `constraint_accepts()` (this module's
+  provider constraints plus the full operator grammar and error cases), with a
+  `task drift-constraints` entry in `task ci` and a `drift-constraints` CI job,
+  so a change to the drift script's constraint evaluator is exercised on every
+  pull request. Ported from n8n-io/terraform-aws-n8n#196 (the evaluator itself
+  was already ported).
 
 ### Changed
 
@@ -284,6 +291,19 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   n8n 3.x. Set `300` to keep the old limit. When it is set, the value goes to
   both `env.shared` and `env.taskRunner`, because the runner sidecar applies
   the limit too and `env.shared` does not reach it.
+
+### Fixed
+
+- `tests/scripts/check-version-drift.sh` sends `Authorization: Bearer` with
+  the workflow's per-run `GH_TOKEN` (or `GITHUB_TOKEN`) on its
+  `api.github.com` lookups, only when set, so shared runners stop hitting
+  GitHub's unauthenticated rate limit. Ported from
+  n8n-io/terraform-aws-n8n#232 (the PyPI checkov half was already ported).
+- `tests/scripts/check-version-drift.sh` requests the n8n chart's GHCR
+  `tags/list` with `?n=1000` and reports an `ERROR` when the response still
+  carries a `Link` pagination header, since a truncated list could hide the
+  newest release. Ported from n8n-io/terraform-aws-n8n#191 (the paginated
+  half; the rest of that change was already ported).
 
 ## [0.5.1], Live-validation follow-ups
 

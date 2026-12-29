@@ -94,6 +94,19 @@ source "$SCRIPT_DIR/lib/constraints.sh"
 
 WORKFLOW=".github/workflows/terraform-tests.yml"
 
+# curl for api.github.com only: $1 max-time, $2 url. Sends the bearer token
+# (GH_TOKEN, else GITHUB_TOKEN) only when one is set, via `curl -K -` so it
+# stays out of argv; no -L, so it is never followed to another host. With no
+# token (local runs, Forgejo runner) it is the plain unauthenticated call.
+gh_curl() {
+  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  if [[ -n "$token" ]]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -sf --max-time "$1" -K - "$2"
+  else
+    curl -sf --max-time "$1" "$2"
+  fi
+}
+
 drift_count=0
 error_count=0
 
@@ -227,7 +240,7 @@ echo
 # stock macOS ships bash 3.2.
 while IFS='|' read -r tool repo env_name; do
   pinned="$(sed -n "s/^[[:space:]]*${env_name}:[[:space:]]*\"\\{0,1\\}\\(v\\{0,1\\}[0-9][^\"[:space:]]*\\)\"\\{0,1\\}.*/\\1/p" "$WORKFLOW" | head -1)"
-  latest="$(curl -sf --max-time 15 "https://api.github.com/repos/$repo/releases/latest" | jq -r '.tag_name // empty')" || latest=""
+  latest="$(gh_curl 15 "https://api.github.com/repos/$repo/releases/latest" | jq -r '.tag_name // empty')" || latest=""
   compare_pin "cli/$tool" "$pinned" "$latest"
 done <<'EOF'
 terraform|hashicorp/terraform|TF_VERSION
@@ -235,7 +248,7 @@ tflint|terraform-linters/tflint|TFLINT_VERSION
 EOF
 
 pinned_tfdocs="$(sed -n 's/^[[:space:]]*TERRAFORM_DOCS_VERSION:[[:space:]]*\(v[0-9][^[:space:]]*\)/\1/p' "$WORKFLOW" | head -1)"
-latest_tfdocs="$(curl -sf --max-time 15 "https://api.github.com/repos/terraform-docs/terraform-docs/releases/latest" | jq -r '.tag_name // empty')" || latest_tfdocs=""
+latest_tfdocs="$(gh_curl 15 "https://api.github.com/repos/terraform-docs/terraform-docs/releases/latest" | jq -r '.tag_name // empty')" || latest_tfdocs=""
 compare_pin "cli/terraform-docs" "$pinned_tfdocs" "$latest_tfdocs"
 
 pinned_checkov="$(sed -n 's/^[[:space:]]*CHECKOV_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
@@ -256,9 +269,18 @@ n8n_token="$(curl -sf --max-time 15 "https://ghcr.io/token?scope=repository:n8n-
 if [[ -z "$n8n_token" ]]; then
   report_error "chart/n8n: could not obtain a ghcr.io anonymous pull token"
 else
-  n8n_tags_json="$(curl -sf --max-time 20 -H "Authorization: Bearer $n8n_token" "https://ghcr.io/v2/n8n-io/n8n-helm-chart/n8n/tags/list")" || n8n_tags_json=""
+  # n=1000 asks for the whole list in one page; a Link header on the response
+  # means GHCR paginated anyway, so the newest release could be on a page we
+  # did not read. That is an explicit ERROR, never a silently stale "latest".
+  n8n_tags_hdr="$(mktemp)"
+  n8n_tags_json="$(curl -sf --max-time 20 -D "$n8n_tags_hdr" -H "Authorization: Bearer $n8n_token" "https://ghcr.io/v2/n8n-io/n8n-helm-chart/n8n/tags/list?n=1000")" || n8n_tags_json=""
+  n8n_tags_paginated=0
+  grep -qi '^link:' "$n8n_tags_hdr" && n8n_tags_paginated=1
+  rm -f "$n8n_tags_hdr"
   if [[ -z "$n8n_tags_json" ]]; then
     report_error "chart/n8n: could not list tags from ghcr.io"
+  elif [[ "$n8n_tags_paginated" == 1 ]]; then
+    report_error "chart/n8n: ghcr.io returned a paginated tag list (Link header) even with n=1000; the newest release may be on a later page, compare by hand"
   else
     latest_n8n_chart="$(echo "$n8n_tags_json" | jq -r '.tags[]?' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
     compare_pin "chart/n8n ($n8n_chart_version from oci://ghcr.io/n8n-io/n8n-helm-chart/n8n)" "$n8n_chart_version" "$latest_n8n_chart"
@@ -317,7 +339,7 @@ n8n_image_tag="$(read_default n8n_image_tag variables.tf)"
 if [[ -z "$n8n_image_tag" || "$n8n_image_tag" == "null" ]]; then
   report_ok "n8n/image_tag: default is null, delegates to the chart's own appVersion (see docs/helm-chart-coverage.md)"
 else
-  n8n_releases_json="$(curl -sf --max-time 20 "https://api.github.com/repos/n8n-io/n8n/releases?per_page=100")" || n8n_releases_json=""
+  n8n_releases_json="$(gh_curl 20 "https://api.github.com/repos/n8n-io/n8n/releases?per_page=100")" || n8n_releases_json=""
   if [[ -z "$n8n_releases_json" ]]; then
     report_error "n8n/image_tag: could not list releases from n8n-io/n8n"
   else
