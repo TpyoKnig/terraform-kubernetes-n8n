@@ -117,8 +117,10 @@ the comment above `k8s_values_keda` in `locals.tf`.
 `bull:jobs:wait` and `bull:jobs:active` have been empty for `cooldownPeriod`
 (60s) and start one again when a job queues in Redis (polling interval 15s). The
 first execution after an idle spell therefore waits for the KEDA poll plus a
-worker pod start (image already on the node: seconds; otherwise a pull). Webhooks
-and the editor keep answering while workers are at zero, the executions queue.
+worker pod start (image already on the node: seconds; otherwise a pull). Webhook
+and editor endpoints remain reachable while workers are at zero; asynchronous
+executions queue. Synchronous webhook requests still wait for a worker to run
+the workflow, so their response latency includes KEDA polling and pod startup.
 
 Constraints:
 

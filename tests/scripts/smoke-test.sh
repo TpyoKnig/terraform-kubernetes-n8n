@@ -1078,15 +1078,26 @@ PYEOF
         # 'unreadable' is not an n8n status; 'unknown' is one, so it is not
         # reused as the sentinel. exec_last keeps the last status the API
         # returned, so one failed read on the final poll does not hide it.
+        # Cap each request to the remaining wall-clock budget; a stalled API
+        # read cannot multiply the configured polling window.
         exec_last=""
+        exec_wait_seconds=$((EXEC_POLLS * 2))
+        exec_deadline=$((SECONDS + exec_wait_seconds))
         for i in $(seq 1 "$EXEC_POLLS"); do
           sleep 2
-          exec_state=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} \
-            --max-time 10 \
-            -H "X-N8N-API-KEY: $N8N_API_KEY" \
-            "${N8N_URL%/}/api/v1/executions?workflowId=${workflow_id}&limit=1" 2>/dev/null \
-            | "$PY_JSON" -c "import sys,json; d=json.load(sys.stdin); e=d.get('data') if isinstance(d,dict) else None; sys.exit(1) if not isinstance(e,list) else print(e[0]['status'] if e else 'no_record')" 2>/dev/null \
-            || echo "unreadable")
+          remaining=$((exec_deadline - SECONDS))
+          if (( remaining > 0 )); then
+            request_timeout=10
+            if (( remaining < request_timeout )); then request_timeout=$remaining; fi
+            exec_state=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} \
+              --max-time "$request_timeout" \
+              -H "X-N8N-API-KEY: $N8N_API_KEY" \
+              "${N8N_URL%/}/api/v1/executions?workflowId=${workflow_id}&limit=1" 2>/dev/null \
+              | "$PY_JSON" -c "import sys,json; d=json.load(sys.stdin); e=d.get('data') if isinstance(d,dict) else None; sys.exit(1) if not isinstance(e,list) else print(e[0]['status'] if e else 'no_record')" 2>/dev/null \
+              || echo "unreadable")
+          else
+            exec_state="${exec_last:-unreadable}"
+          fi
           [[ "$exec_state" != "unreadable" ]] && exec_last="$exec_state"
 
           if [[ "$exec_state" == "success" ]]; then
@@ -1099,35 +1110,35 @@ PYEOF
               info "and the runner sidecar: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c task-runner --tail=50"
             fi
             break
-          elif [[ "$i" -eq "$EXEC_POLLS" ]]; then
+          elif [[ "$i" -eq "$EXEC_POLLS" || "$SECONDS" -ge "$exec_deadline" ]]; then
             exec_state="${exec_last:-unreadable}"
             if [[ "$exec_state" == "new" ]]; then
               # Never picked up: nothing consumed the queued job. A slow
               # run would be 'running' by now.
-              fail "Execution never left state 'new' after $((EXEC_POLLS * 2))s: no worker picked it up"
+              fail "Execution never left state 'new' after ${exec_wait_seconds}s: no worker picked it up"
               info "Check: kubectl get pods -n $NAMESPACE -l app.kubernetes.io/component=worker; kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             elif [[ "$exec_state" == "waiting" ]]; then
               # 'waiting' is a suspended run (normally a Wait node). This
               # workflow has none, so it cannot finish from here.
-              fail "Execution suspended in state 'waiting' after $((EXEC_POLLS * 2))s, but the test workflow has no Wait node"
+              fail "Execution suspended in state 'waiting' after ${exec_wait_seconds}s, but the test workflow has no Wait node"
               info "Check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             elif [[ "$exec_state" == "no_record" ]]; then
               # An empty list proves neither failure nor success: with
               # n8n_executions_data_save_on_success = "none", n8n deletes
               # the record of a successful run, and the list may also omit
               # an execution that is still running.
-              warn "No execution record returned for the test workflow after $((EXEC_POLLS * 2))s: outcome unverified (not created, still running, or deleted by n8n_executions_data_save_on_success = \"none\")"
+              warn "No execution record returned for the test workflow after ${exec_wait_seconds}s: outcome unverified (not created, still running, or deleted by n8n_executions_data_save_on_success = \"none\")"
               info "Check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             elif [[ "$exec_state" == "unknown" ]]; then
               # A real n8n status: indeterminate, typically an execution
               # interrupted by a restart. Recovery may later mark it crashed.
-              warn "Execution in indeterminate state 'unknown' after $((EXEC_POLLS * 2))s: likely interrupted (worker or main restart); n8n recovery may mark it crashed"
+              warn "Execution in indeterminate state 'unknown' after ${exec_wait_seconds}s: likely interrupted (worker or main restart); n8n recovery may mark it crashed"
               info "Check restarts: kubectl get pods -n $NAMESPACE; kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             elif [[ "$exec_state" == "unreadable" ]]; then
-              fail "Could not read execution status from ${N8N_URL%/}/api/v1/executions in $((EXEC_POLLS * 2))s (request failed or error response)"
+              fail "Could not read execution status from ${N8N_URL%/}/api/v1/executions in ${exec_wait_seconds}s (request failed or error response)"
               info "Check: curl -sk -H 'X-N8N-API-KEY: ...' '${N8N_URL%/}/api/v1/executions?workflowId=${workflow_id}&limit=1'"
             else
-              warn "Execution still in state '$exec_state' after $((EXEC_POLLS * 2))s"
+              warn "Execution still in state '$exec_state' after ${exec_wait_seconds}s"
               info "May be slow to process - check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             fi
           fi

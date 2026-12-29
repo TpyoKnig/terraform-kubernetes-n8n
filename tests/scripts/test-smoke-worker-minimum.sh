@@ -5,8 +5,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/smoke-worker-minimum.sh"
 
 MIN_REPLICAS=
 PAUSED_REPLICAS=
+TEST_NAMESPACE=smoke-test
 kubectl() {
-  [[ $# -eq 7 && "$1" == get && "$2" == scaledobject && "$3" == n8n-worker && "$4" == -n && "$5" == n8n && "$6" == -o ]] || {
+  [[ $# -eq 7 && "$1" == get && "$2" == scaledobject && "$3" == n8n-worker && "$4" == -n && "$5" == "$TEST_NAMESPACE" && "$6" == -o ]] || {
     echo "unexpected kubectl call: $*" >&2
     return 2
   }
@@ -21,7 +22,7 @@ expect() {
   local label="$1" want_zero="$2" actual_zero=false
   MIN_REPLICAS="$3"
   PAUSED_REPLICAS="$4"
-  if smoke_worker_scaled_to_zero n8n; then actual_zero=true; fi
+  if smoke_worker_scaled_to_zero "$TEST_NAMESPACE"; then actual_zero=true; fi
   if [[ "$actual_zero" != "$want_zero" ]]; then
     echo "FAIL: $label (min=$MIN_REPLICAS paused=$PAUSED_REPLICAS, got $actual_zero)" >&2
     exit 1

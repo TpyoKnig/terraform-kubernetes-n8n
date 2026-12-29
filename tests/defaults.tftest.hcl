@@ -4262,6 +4262,11 @@ run "worker_keda_pause_warns_without_keda" {
     n8n_worker_keda_pause = true
   }
 
+  assert {
+    condition     = length(local.k8s_values_keda) == 0
+    error_message = "Pause without KEDA must not render a KEDA ScaledObject."
+  }
+
   expect_failures = [check.worker_keda_pause_requires_keda]
 }
 
