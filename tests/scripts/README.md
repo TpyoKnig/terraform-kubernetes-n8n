@@ -69,16 +69,20 @@ Post-deployment smoke test for `terraform-kubernetes-n8n`. Verifies the deployme
 |---|---|
 | kubectl cluster connectivity | kubectl can reach the cluster |
 | Namespace exists | The configured namespace is present |
-| Main / worker / webhook-processor pod health | Each deployment is at the expected ready replica count |
-| Task runner sidecar (workers) | Runner sidecar is present on worker pods and connected to the broker |
+| Main / worker / webhook-processor pod health | Each deployment is at the expected ready replica count. A missing or unreadable worker Deployment fails once, and the checks that need a worker skip with "reported above" |
+| Task runner sidecar (workers) | Runner sidecar is present on worker pods and has offered to the broker (`task offer` or `[runner:js\|py]` log lines; `Waiting for task broker` does not count) |
 | Single-main topology | one `n8n-main` replica, no `N8N_MULTI_MAIN_*` or `N8N_LICENSE_*` in the pod environment |
-| Autoscalers | KEDA `ScaledObject` (workers, queue-depth) or the chart's CPU HPA, the webhook-processor HPA (the chart's off the KEDA path, the module's `n8n-webhook-processor-supplementary` on it), and no main HPA |
+| Autoscalers | KEDA `ScaledObject` (workers, queue-depth; one that is not Ready fails) or the chart's CPU HPA, the webhook-processor HPA (the chart's off the KEDA path, the module's `n8n-webhook-processor-supplementary` on it), and no main HPA |
 | Redis connectivity | Worker pods see `QUEUE_BULL_REDIS_HOST` and queue-related log activity |
 | HTTPS reachability | `/healthz` returns HTTP 200 over the Ingress hostname |
 | HTTP → HTTPS redirect | Port 80 redirects to HTTPS |
 | API connectivity (if API key set) | `/api/v1/workflows` responds with 200 |
-| Workflow execution (if API key set) | Creates a webhook → set workflow with a JS Code node when the workers carry the runner sidecar and a Python Code node when its launcher config lists a python runner, fires it, confirms success, deletes it. The Code nodes prove the runner reached the task broker with the module's token |
+| Workflow execution (if API key set) | Creates a webhook → set workflow with a JS Code node when the workers carry the runner sidecar and a Python Code node when its launcher config lists a python runner (`SMOKE_SKIP_PYTHON=true` leaves it out), fires it, confirms success, deletes it. The Code nodes prove the runner reached the task broker with the module's token. When the 60s of polls run out, an execution still in `new` fails (no worker picked it up), one suspended in `waiting` fails (the workflow has no Wait node), and an execution status the API never returned fails. One still `running`, or in n8n's indeterminate `unknown` status (typically interrupted by a restart), warns. So does an empty execution list, since `n8n_executions_data_save_on_success = "none"` deletes successful runs |
 | Worker scaling (opt-in) | Queues CPU-burning executions and confirms workers scale up |
+
+### Prerequisites
+
+`kubectl`, `curl` and a working Python (`python3`, `python` or `py`) are required; the script exits if one is missing. `helm` is optional: without it, the Python Code node is not added to the workflow execution test.
 
 ### Quick start
 
@@ -129,7 +133,6 @@ All settings can be overridden via environment variables or a `.env` file.
 | `N8N_URL` | *(from `terraform output`)* | Base URL of the n8n deployment |
 | `NAMESPACE` | *(from `terraform output`)* | Kubernetes namespace |
 | `N8N_API_KEY` | - | API key for API and workflow execution tests |
-| `DEPLOY_MODE` | *(auto-detect)* | Force `multi` (or `single`) and skip detection |
 | `LOAD_TEST` | `false` | Set to `true` to run the worker scaling test |
 | `LOAD_REQUESTS` | `100` | Webhook executions to fire during the load test |
 | `LOAD_CONCURRENCY` | `20` | Concurrent in-flight webhook calls |
@@ -261,4 +264,4 @@ Both scripts share these.
 | `0` | All checks passed (warnings are non-fatal) |
 | `1` | One or more checks failed |
 
-The summary line always prints the counts: `Passed: X  Failed: Y  Warnings: Z  Skipped: W`.
+The summary prints the counts (`Passed: X  Failed: Y  Warnings: Z  Skipped: W`) unless preflight exits early, for example on a missing required command or an unreachable cluster.
