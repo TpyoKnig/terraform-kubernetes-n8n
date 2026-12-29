@@ -696,7 +696,7 @@ check "otel_tuning_requires_master_switch" {
 }
 
 # ── Custom image guards ───────────────────────────────────────────────────────
-# Six plan-time warnings for custom-image, extra-volume and pull-secret
+# Seven plan-time warnings for custom-image, extra-volume and pull-secret
 # configurations that are accepted but almost certainly not what the caller
 # meant. All are warnings rather than errors: each is legitimate in some
 # deployment, and none can be decided with certainty from the inputs alone.
@@ -731,11 +731,28 @@ check "custom_image_tag_needs_a_task_runner_tag" {
     # caller's registry has. A null tag falls through to the check above, which
     # owns that case.
     condition = var.n8n_image_repository != null ? (
-      var.n8n_task_runners_enabled && var.n8n_task_runner_image_tag == null ? (
+      var.n8n_task_runners_enabled && var.n8n_task_runner_image_tag == null && var.n8n_task_runner_image_repository == null ? (
         var.n8n_image_tag == null ? true : can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.n8n_image_tag))
       ) : true
     ) : true
     error_message = "A custom n8n image is set with task runners enabled, n8n_task_runner_image_tag is null, and n8n_image_tag (\"${coalesce(var.n8n_image_tag, "null")}\") is not a bare n8n version number. The chart tags the runner sidecar from the app image, so the sidecar resolves to n8nio/runners:${coalesce(var.n8n_image_tag, "null")} and every worker pod (the only pod carrying the sidecar in this module's always-on queue mode) fails with ImagePullBackOff unless that exact tag exists upstream, which fails the apply rather than completing with broken pods. Set n8n_task_runner_image_tag to the n8n version the custom image is built from."
+  }
+}
+
+check "custom_task_runner_repository_needs_an_explicit_tag" {
+  assert {
+    # Same shape as the check above, for a runner repository that is not
+    # n8nio/runners: with no n8n_task_runner_image_tag the sidecar's tag falls
+    # back to n8n_image_tag. A bare version is what a mirror of the runners
+    # image carries, so stay quiet there; anything else ("2.35.0-mypackages")
+    # is a tag only the app image's registry has. A null n8n_image_tag falls
+    # back to the chart's appVersion, also a bare version, so it is quiet too.
+    condition = var.n8n_task_runner_image_repository != null ? (
+      var.n8n_task_runners_enabled && var.n8n_task_runner_image_tag == null ? (
+        var.n8n_image_tag == null ? true : can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.n8n_image_tag))
+      ) : true
+    ) : true
+    error_message = "n8n_task_runner_image_repository is set, task runners are enabled, n8n_task_runner_image_tag is null, and n8n_image_tag (\"${coalesce(var.n8n_image_tag, "null")}\") is not a bare n8n version number. The sidecar's tag falls back to n8n_image_tag, so it resolves to ${coalesce(var.n8n_task_runner_image_repository, "null")}:${coalesce(var.n8n_image_tag, "null")}, which the runner repository is unlikely to publish, and every worker pod fails with ImagePullBackOff. Set n8n_task_runner_image_tag to a tag that exists in this repository."
   }
 }
 
@@ -766,8 +783,8 @@ check "extra_volumes_should_be_mounted" {
 
 check "image_pull_secrets_need_a_custom_image" {
   assert {
-    condition     = length(var.n8n_image_pull_secrets) > 0 ? var.n8n_image_repository != null : true
-    error_message = "n8n_image_pull_secrets is set but n8n_image_repository is null, so every image the pods pull comes from a public registry: the chart's docker.n8n.io/n8nio/n8n and, with task runners on, n8nio/runners. Neither needs credentials, so the secrets are attached and never used. The cost is not zero: setting this input moves ownership of the ServiceAccount from the chart to the module. Clear it to hand the account back, or set n8n_image_repository to the private image these credentials are for."
+    condition     = length(var.n8n_image_pull_secrets) > 0 ? (var.n8n_image_repository != null || (var.n8n_task_runner_image_repository != null && var.n8n_task_runners_enabled)) : true
+    error_message = "n8n_image_pull_secrets is set while no custom image is actually in effect: n8n_image_repository is null, and n8n_task_runner_image_repository is either null or ignored because n8n_task_runners_enabled is false, so every image the pods pull comes from a public registry: the chart's docker.n8n.io/n8nio/n8n and, with task runners on, n8nio/runners. Neither needs credentials, so the secrets are attached and never used. The cost is not zero: setting this input moves ownership of the ServiceAccount from the chart to the module. Clear it to hand the account back, or set one of the private custom repositories these credentials are for."
   }
 }
 
@@ -917,6 +934,13 @@ check "task_runner_image_tag_requires_task_runners" {
   assert {
     condition     = var.n8n_task_runner_image_tag != null ? var.n8n_task_runners_enabled : true
     error_message = "n8n_task_runner_image_tag is set, but n8n_task_runners_enabled is false, so no runner sidecar is deployed and the tag is ignored. Set n8n_task_runners_enabled = true to apply it, or clear the tag to silence this warning."
+  }
+}
+
+check "task_runner_image_repository_requires_task_runners" {
+  assert {
+    condition     = var.n8n_task_runner_image_repository != null ? var.n8n_task_runners_enabled : true
+    error_message = "n8n_task_runner_image_repository is set, but n8n_task_runners_enabled is false, so no runner sidecar is deployed and the repository is ignored. Set n8n_task_runners_enabled = true to apply it, or clear the repository to silence this warning."
   }
 }
 

@@ -6,6 +6,46 @@
 # merges in, and the Helm values tree the n8n release renders from.
 
 locals {
+  # Docker's own reference grammar (distribution/reference), narrowed to the
+  # repository half: no tag, no digest. Shared by the validations on
+  # n8n_image_repository and n8n_task_runner_image_repository (variables.tf),
+  # so the two cannot drift. A validation may reference a local since
+  # Terraform 1.9, and the floor is 1.11. Reading it in pieces, since it is one
+  # long line by necessity:
+  #
+  #   label = [A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?
+  #   ipv6  = \[[0-9A-Fa-f:]+\]
+  #   host  = (label(.label)* | ipv6)(:port)?
+  #   sep   = __ | [._] | -+
+  #   comp  = [a-z0-9]+(sep[a-z0-9]+)*
+  #   ref   = (host/)? comp(/comp)*
+  #
+  # Every accept and reject was read off docker's exit code rather than
+  # inferred, because two earlier attempts at this validation got the rules
+  # backwards in both directions.
+  #
+  # The host is deliberately permissive about case while path components are
+  # not, and that asymmetry is Docker's, not ours. splitDockerDomain treats a
+  # first component as a registry host when it contains a dot or a colon, is
+  # localhost, *or contains an uppercase letter*, so N8NIO/n8n and MYREG/n8n
+  # are pullable while myorg/N8N is not ("repository name must be lowercase")
+  # and FOO/BAR is not. Path components may carry doubled separators
+  # (my--repo, my__repo, a---b).
+  #
+  # What stays rejected is a reference no registry could serve: a scheme
+  # prefix, a second colon, an empty label (a..b, a trailing slash, a doubled
+  # slash), a label ending in a hyphen, and an IPv6 zone ID. Each of those
+  # otherwise reaches the chart and surfaces as ImagePullBackOff only after
+  # the cluster is up, which is the whole point of checking at plan time.
+  #
+  # The bracketed host is hex and colons only, no dots, which is Docker's
+  # grammar exactly: it rejects [....], [a:b.c] and even the IPv4-mapped
+  # [::ffff:1.2.3.4], while accepting the structurally meaningless [::::].
+  # Matching that is deliberate. Being stricter than docker here would reject
+  # an address a registry would have answered on, and this validation has no
+  # override.
+  image_repository_regex = "^(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:]+\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:__|[._]|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:__|[._]|-+)[a-z0-9]+)*)*$"
+
   # Lowercased once here. n8n_domain's own FQDN validation accepts uppercase
   # (DNS is case-insensitive), but Kubernetes Secret and Ingress host names
   # are not, and this value feeds N8N_HOST, every webhook/editor URL this
@@ -2099,13 +2139,19 @@ locals {
         launcher = { autoShutdownTimeout = var.n8n_task_runner_auto_shutdown_timeout }
       } : {},
 
-      # The runner sidecar's tag. Omitted when null so the chart falls back to
-      # the n8n application image's tag, which is right as long as that tag is a
-      # published n8n version. It stops being right on a custom application
-      # image, whose tag n8nio/runners has never heard of, which is why the
-      # check block in n8n.tf requires this alongside n8n_image_repository.
-      var.n8n_task_runners_enabled && var.n8n_task_runner_image_tag != null ? {
-        image = { tag = var.n8n_task_runner_image_tag }
+      # The runner sidecar's image. Both keys are omitted when null: the
+      # repository so the chart's n8nio/runners applies, the tag so the chart
+      # falls back to the n8n application image's tag, which is right as long
+      # as that tag is a published n8n version. It stops being right on a custom
+      # application image, whose tag n8nio/runners has never heard of, which is
+      # why the check block in n8n.tf requires this alongside
+      # n8n_image_repository. One merge argument, because merge() is shallow and
+      # two `image` objects would overwrite each other.
+      var.n8n_task_runners_enabled && (var.n8n_task_runner_image_tag != null || var.n8n_task_runner_image_repository != null) ? {
+        image = merge(
+          var.n8n_task_runner_image_repository != null ? { repository = var.n8n_task_runner_image_repository } : {},
+          var.n8n_task_runner_image_tag != null ? { tag = var.n8n_task_runner_image_tag } : {},
+        )
       } : {},
     )
   }
