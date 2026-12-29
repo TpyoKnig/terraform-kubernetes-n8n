@@ -104,6 +104,8 @@ OPT_IN_TFVARS="tests/checkov/opt-in.tfvars"
 OPT_IN_RESOURCES=(
   "kubernetes_service_v1.n8n_main_metrics_lan[0]"
   "kubernetes_service_v1.cnpg_lan[0]"
+  "kubernetes_secret.n8n_ca_bundle"
+  "kubernetes_service_account_v1.n8n"
 )
 
 echo "checkov pass 2/2: opt-in resources, module root only (--var-file $OPT_IN_TFVARS)"

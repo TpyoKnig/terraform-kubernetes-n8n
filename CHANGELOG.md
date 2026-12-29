@@ -305,10 +305,12 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   directly. Descriptions only: no behaviour change.
 - `tests/scripts/check-checkov.sh` runs a second checkov pass over the module
   root with `tests/checkov/opt-in.tfvars`, which turns on the default-off
-  toggles (`metrics_lan_expose`, `cnpg_lan_expose`, `n8n_extra_ca_pem`,
-  `n8n_image_pull_secrets`), and fails if the pass does not reach
-  `kubernetes_service_v1.n8n_main_metrics_lan[0]` and
-  `kubernetes_service_v1.cnpg_lan[0]`. checkov resolves a toggle-gated
+  resource-gating toggles (`metrics_lan_expose`, `cnpg_lan_expose`,
+  `n8n_extra_ca_pem`, `n8n_image_pull_secrets`), plus
+  `n8n_metrics_enabled = true`, and fails if the pass does not reach
+  `kubernetes_service_v1.n8n_main_metrics_lan[0]`,
+  `kubernetes_service_v1.cnpg_lan[0]`, `kubernetes_secret.n8n_ca_bundle`
+  and `kubernetes_service_account_v1.n8n`. checkov resolves a toggle-gated
   resource differently from an always-on one, so a green default scan said
   nothing reliable about what the toggles turn on; no new finding. The
   script also strips every `TF_VAR_*` from checkov's environment, since an

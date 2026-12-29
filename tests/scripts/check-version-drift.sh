@@ -30,8 +30,7 @@
 #     version) is evaluated against the latest release via
 #     tests/scripts/lib/constraints.sh.
 #   - The CI toolchain this repo pins (terraform, tflint, terraform-docs via
-#     GitHub releases; checkov via PyPI, since .github/workflows pins it as
-#     a pip version rather than a GitHub release tag).
+#     GitHub releases; checkov via PyPI; markdownlint-cli via npm).
 #   - The n8n Helm chart, against its own oci://ghcr.io/n8n-io/n8n-helm-chart
 #     registry's anonymous tag list (a short-lived unauthenticated token
 #     plus the Docker Distribution tags/list API; filtered to plain X.Y.Z
@@ -254,6 +253,10 @@ compare_pin "cli/terraform-docs" "$pinned_tfdocs" "$latest_tfdocs"
 pinned_checkov="$(sed -n 's/^[[:space:]]*CHECKOV_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
 latest_checkov="$(curl -sf --max-time 15 "https://pypi.org/pypi/checkov/json" | jq -r '.info.version // empty')" || latest_checkov=""
 compare_pin "cli/checkov" "$pinned_checkov" "$latest_checkov"
+
+pinned_markdownlint="$(sed -n 's/^[[:space:]]*MARKDOWNLINT_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
+latest_markdownlint="$(curl -sf --max-time 15 "https://registry.npmjs.org/markdownlint-cli/latest" | jq -r '.version // empty')" || latest_markdownlint=""
+compare_pin "cli/markdownlint-cli" "$pinned_markdownlint" "$latest_markdownlint"
 
 echo
 

@@ -83,7 +83,7 @@ env:
   # TERRAFORM_DOCS_VERSION and CHECKOV_VERSION call out: a CI pin that drifts
   # from what contributors actually run produces spurious differences between
   # "clean locally" and "clean in CI".
-  MARKDOWNLINT_VERSION: "0.49.1"
+  MARKDOWNLINT_VERSION: "0.50.1"
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   # Shared provider plugin cache across the validate/test/tflint matrices.
