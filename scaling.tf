@@ -29,14 +29,27 @@ locals {
   # in the interpolated arithmetic would abort the plan outright.
   n8n_cpu_requests = {
     main = var.n8n_main_cpu_request
-    # A task runner sidecar rides on main and worker pods only. The chart adds
-    # the container in deployment-main.yaml and deployment-worker.yaml, not in
-    # deployment-webhook-processor.yaml, so webhook processors carry no sidecar
-    # cost below.
+    # Workers carry a runner when enabled; webhook processors never do. Main
+    # placement depends on the pinned chart, accounted for below.
     task_runner = var.n8n_task_runners_enabled ? var.n8n_task_runner_cpu_request : "0"
     webhook     = var.n8n_webhook_cpu_request
     worker      = var.n8n_worker_cpu_request
   }
+
+  # Chart 1.12.0 and later (2.x included) drop the runner sidecar from main
+  # whenever queueMode.enabled, which this module always sets:
+  # n8n.mainTaskRunnersEnabled is `taskRunners.enabled and not
+  # queueMode.enabled`, and deployment-main.yaml gates the container on it.
+  # Charts below 1.12.0 render it unconditionally on main. A prerelease of
+  # 1.12.0 or later is not read as covered: its topology is unverified, so it
+  # keeps the conservative main-sidecar allowance, like the rest of this
+  # module's chart-version gates. Reads n8n_chart_version_parts (locals.tf).
+  n8n_chart_has_worker_only_runners = !strcontains(split("+", var.n8n_chart_version)[0], "-") && (
+    tonumber(local.n8n_chart_version_parts[0]) > 1 || (
+      tonumber(local.n8n_chart_version_parts[0]) == 1 && tonumber(local.n8n_chart_version_parts[1]) >= 12
+    )
+  )
+  n8n_main_task_runner_cpu_millis = local.n8n_chart_has_worker_only_runners ? 0 : local.n8n_cpu_request_millis["task_runner"]
 
   n8n_cpu_requests_readable = alltrue([
     for quantity in values(local.n8n_cpu_requests) : can(tonumber(trimsuffix(quantity, "m")))
@@ -106,7 +119,7 @@ locals {
   # be schedulable at all, because each autoscaler can independently reach its
   # own maximum.
   n8n_peak_cpu_request_millis = local.n8n_cpu_requests_readable ? (
-    1 * (local.n8n_cpu_request_millis["main"] + local.n8n_cpu_request_millis["task_runner"]) +
+    1 * (local.n8n_cpu_request_millis["main"] + local.n8n_main_task_runner_cpu_millis) +
     local.n8n_worker_modeled_max_replicas * (local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]) +
     var.n8n_webhook_hpa_max_replicas * local.n8n_cpu_request_millis["webhook"] +
     var.cnpg_instances * local.n8n_backend_cpu_request_millis["postgres"] +
@@ -157,7 +170,7 @@ module "cluster_capacity" {
   peak_cpu_request_millis = local.n8n_peak_cpu_request_millis
 
   demand_breakdown = join("", [
-    "main 1 × ${local.n8n_cpu_request_millis["main"] + local.n8n_cpu_request_millis["task_runner"]}m, ",
+    "main 1 × ${local.n8n_cpu_request_millis["main"] + local.n8n_main_task_runner_cpu_millis}m, ",
     "worker ${local.n8n_worker_modeled_max_replicas} × ${local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]}m",
     local.n8n_worker_modeled_max_replicas > var.n8n_worker_keda_max_replicas ? " (the paused count, held while n8n_worker_keda_pause is true, is above n8n_worker_keda_max_replicas ${var.n8n_worker_keda_max_replicas}; lower n8n_worker_keda_paused_replica_count too)" : "",
     ", ",

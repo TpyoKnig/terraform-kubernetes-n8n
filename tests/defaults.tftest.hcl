@@ -4274,7 +4274,8 @@ run "worker_keda_pause_warns_without_keda" {
 # While paused, KEDA holds workers at n8n_worker_keda_paused_replica_count,
 # which can exceed n8n_worker_keda_max_replicas. Both models take the larger of
 # the two (local.n8n_worker_modeled_max_replicas). At the defaults the CPU peak
-# is 10600m (worker 10 x 700m) and the connection peak 190 (10 x (1 + 10 + 8)).
+# is 10400m (worker 10 x 700m, and no runner sidecar on main) and the
+# connection peak 190 (10 x (1 + 10 + 8)).
 run "capacity_model_counts_a_paused_count_above_the_worker_max" {
   command = plan
 
@@ -4285,8 +4286,8 @@ run "capacity_model_counts_a_paused_count_above_the_worker_max" {
   }
 
   assert {
-    condition     = local.n8n_worker_modeled_max_replicas == 25 && local.n8n_peak_cpu_request_millis == 21100
-    error_message = "A paused count of 25 above the worker max of 10 must be modeled in the CPU peak (10600m + 15 x 700m = 21100m), got worker ${local.n8n_worker_modeled_max_replicas} and ${local.n8n_peak_cpu_request_millis}m."
+    condition     = local.n8n_worker_modeled_max_replicas == 25 && local.n8n_peak_cpu_request_millis == 20900
+    error_message = "A paused count of 25 above the worker max of 10 must be modeled in the CPU peak (10400m + 15 x 700m = 20900m), got worker ${local.n8n_worker_modeled_max_replicas} and ${local.n8n_peak_cpu_request_millis}m."
   }
 }
 
@@ -4300,7 +4301,7 @@ run "capacity_model_keeps_the_worker_max_when_the_paused_count_is_below_it" {
   }
 
   assert {
-    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10400
     error_message = "A paused count below the worker max must not lower the modeled ceiling: the model is max(maximum, paused count)."
   }
 }
@@ -4314,7 +4315,7 @@ run "capacity_model_keeps_the_worker_max_when_pause_has_no_count" {
   }
 
   assert {
-    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10400
     error_message = "Pausing without a count freezes workers at their current count, assumed within the maximum: the worker term stays at 10."
   }
 }
@@ -4328,7 +4329,7 @@ run "capacity_model_ignores_a_paused_count_while_pause_is_off" {
   }
 
   assert {
-    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10600
+    condition     = local.n8n_worker_modeled_max_replicas == 10 && local.n8n_peak_cpu_request_millis == 10400
     error_message = "A paused count while pause is off is inert and must not reach the CPU peak."
   }
 
@@ -4580,6 +4581,49 @@ run "no_extra_env_name_collides_with_a_chart_rendered_name" {
     condition     = nonsensitive(length(setintersection(toset(keys(local.n8n_env_shared)), toset(keys(local.n8n_env_worker)))) == 0)
     error_message = "A name in both env.shared and env.worker would be resolved by chart precedence rather than by the module's intent."
   }
+}
+
+# local.n8n_deprecated_env_names: n8n logs a warning on every start while one
+# is set. Neither is on n8n_managed_env_names, so only the deprecated-names
+# validation can fail these runs.
+run "extra_env_rejects_deprecated_binary_data_modes" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "N8N_AVAILABLE_BINARY_DATA_MODES", value = "filesystem" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "extra_env_from_secret_rejects_deprecated_binary_data_modes" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "N8N_AVAILABLE_BINARY_DATA_MODES", secret_name = "s", secret_key = "k" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+run "extra_env_rejects_deprecated_webhook_url" {
+  command = plan
+
+  variables {
+    n8n_extra_env = [{ name = "WEBHOOK_URL", value = "https://n8n.example.com" }]
+  }
+
+  expect_failures = [var.n8n_extra_env]
+}
+
+run "extra_env_from_secret_rejects_deprecated_webhook_url" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [{ name = "WEBHOOK_URL", secret_name = "s", secret_key = "k" }]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
 }
 
 # The duplicate check above only sees what the module itself renders, because
@@ -8050,16 +8094,17 @@ run "valkey_resource_mismatch_on_the_external_backend_draws_no_warning" {
 }
 
 # Hand-computed against this module's own defaults so a silent term change
-# fails loudly: main 1 × (1000m + 200m task runner), workers 10 × (500m +
-# 200m), webhooks 8 × 300m = 10600m with nothing backend-sized. Postgres and
+# fails loudly: main 1 × 1000m (the chart carries no runner sidecar on a
+# queue-mode main from 1.12.0), workers 10 × (500m + 200m task runner),
+# webhooks 8 × 300m = 10400m with nothing backend-sized. Postgres and
 # Valkey are both enabled by default (postgres_backend = "cnpg", redis_backend
 # = "valkey"), but their terms stay 0 until their sizing inputs are set.
 run "the_capacity_model_counts_nothing_from_unset_backends" {
   command = plan
 
   assert {
-    condition     = local.n8n_peak_cpu_request_millis == 10600
-    error_message = "Peak demand at the defaults must be 10600m: main 1200m, workers 7000m, webhooks 2400m, and zero from every backend whose sizing inputs are unset."
+    condition     = local.n8n_peak_cpu_request_millis == 10400
+    error_message = "Peak demand at the defaults must be 10400m: main 1000m, workers 7000m, webhooks 2400m, and zero from every backend whose sizing inputs are unset."
   }
 }
 
@@ -8072,8 +8117,8 @@ run "the_capacity_model_counts_backend_terms_only_when_set" {
   }
 
   assert {
-    condition     = local.n8n_peak_cpu_request_millis == 11350
-    error_message = "Peak demand must be 11350m: the 10600m base plus postgres 1 × 500m plus valkey 1 × 250m, now that both are set."
+    condition     = local.n8n_peak_cpu_request_millis == 11150
+    error_message = "Peak demand must be 11150m: the 10400m base plus postgres 1 × 500m plus valkey 1 × 250m, now that both are set."
   }
 }
 
@@ -8087,8 +8132,66 @@ run "the_pooler_term_counts_only_while_the_pooler_is_enabled" {
   }
 
   assert {
-    condition     = local.n8n_peak_cpu_request_millis == 10800
-    error_message = "Peak demand must be 10800m: the 10600m base plus the pooler's 2 (cnpg_pooler_instances) × 100m, with postgres and valkey both still unsized."
+    condition     = local.n8n_peak_cpu_request_millis == 10600
+    error_message = "Peak demand must be 10600m: the 10400m base plus the pooler's 2 (cnpg_pooler_instances) × 100m, with postgres and valkey both still unsized."
+  }
+}
+
+# Chart 1.12.0 and later (read off every release from 1.12.0 to 1.21.0, and
+# 2.0.0) render the runner sidecar on worker pods only in queue mode, which
+# this module always sets, so the model counts it 10 times (workers) and not
+# on main. The module now requires chart 2.x, so 2.0.0 is the covered case.
+run "the_capacity_model_counts_the_runner_on_workers_only_on_chart_2" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+  }
+
+  assert {
+    condition     = local.n8n_chart_has_worker_only_runners && local.n8n_main_task_runner_cpu_millis == 0
+    error_message = "The default chart (2.0.0) runs runners on workers only, so main must carry no runner term."
+  }
+
+  assert {
+    condition     = local.n8n_peak_cpu_request_millis == 10400
+    error_message = "With runners on, peak must stay 10400m: the 200m sidecar is counted on the 10 workers (7000m includes it) and not on main (1000m)."
+  }
+}
+
+run "the_capacity_model_counts_no_runner_anywhere_when_runners_are_off" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = false
+  }
+
+  assert {
+    condition     = local.n8n_peak_cpu_request_millis == 8400
+    error_message = "With runners off, peak must be 8400m: main 1000m, workers 10 × 500m, webhooks 8 × 300m."
+  }
+}
+
+# A prerelease of a covered version has an unverified topology, so it keeps
+# the conservative allowance: main counts a runner too. (Charts below 1.12.0
+# render the runner on main unconditionally and keep the same allowance, but
+# the module's chart 2.x validation rejects them, so no run can reach that arm.)
+run "the_capacity_model_stays_conservative_for_a_chart_prerelease" {
+  command = plan
+
+  variables {
+    n8n_chart_version        = "2.1.0-rc.1"
+    n8n_task_runners_enabled = true
+  }
+
+  assert {
+    condition     = !local.n8n_chart_has_worker_only_runners && local.n8n_main_task_runner_cpu_millis == 200
+    error_message = "A prerelease chart must keep counting a runner on main (200m)."
+  }
+
+  assert {
+    condition     = local.n8n_peak_cpu_request_millis == 10600
+    error_message = "A prerelease chart peak must be 10600m: main 1 × (1000m + 200m), workers 10 × 700m, webhooks 8 × 300m."
   }
 }
 
@@ -9999,10 +10102,15 @@ run "the_names_chart_2_0_computes_are_reserved" {
   }
 
   # Retired with n8n 3.0 and chart 2.0.0: nothing sets them, and either only
-  # brings back the deprecation warning n8n logs while it is set.
+  # brings back the deprecation warning n8n logs while it is set. They are
+  # rejected as deprecated names ("remove it"), not reserved ("use the typed
+  # input"): no module input or chart value owns either.
   assert {
-    condition     = contains(local.n8n_managed_env_names, "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS") && contains(local.n8n_managed_env_names, "N8N_NATIVE_PYTHON_RUNNER")
-    error_message = "The two retired names must stay reserved so they cannot bring the deprecation warning back."
+    condition = alltrue([
+      for name in ["OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS", "N8N_NATIVE_PYTHON_RUNNER"] :
+      contains(local.n8n_deprecated_env_names, name) && !contains(local.n8n_managed_env_names, name)
+    ])
+    error_message = "The two retired names must be rejected as deprecated names, not reserved, so they cannot bring the deprecation warning back."
   }
 }
 
@@ -10104,6 +10212,30 @@ run "the_retired_native_python_name_is_still_rejected" {
   }
 
   expect_failures = [var.n8n_extra_env]
+}
+
+run "the_retired_names_are_rejected_in_the_secret_backed_input_too" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [
+      { name = "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS", secret_name = "s", secret_key = "k" },
+    ]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+run "the_retired_native_python_name_is_rejected_in_the_secret_backed_input_too" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [
+      { name = "N8N_NATIVE_PYTHON_RUNNER", secret_name = "s", secret_key = "k" },
+    ]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
 }
 
 run "the_webhook_and_editor_url_names_are_rejected_from_extra_env" {

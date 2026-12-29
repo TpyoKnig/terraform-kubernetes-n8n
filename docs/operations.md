@@ -337,7 +337,8 @@ one DNS zone will simply fail to issue for a name outside it, at the
 
 ## Webhook URLs
 
-n8n advertises webhook URLs from `N8N_WEBHOOK_URL`, and builds every other
+n8n advertises webhook URLs from `N8N_WEBHOOK_URL` (the older `WEBHOOK_URL` is
+deprecated, and `n8n_extra_env` rejects it), and builds every other
 absolute URL (above all the OAuth2 redirect URI) from `N8N_EDITOR_BASE_URL`. The
 module sets both through the chart's own `webhook.url` and `editor.url` values,
 always, which chart 2.0 renders into its shared ConfigMap for every pod type.
