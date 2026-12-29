@@ -191,6 +191,13 @@ variable "n8n_credentials_overwrite_secret_ref" {
   }
 
   validation {
+    condition = var.n8n_credentials_overwrite_secret_ref == null ? true : alltrue([
+      for label in split(".", var.n8n_credentials_overwrite_secret_ref.name) : length(label) <= 63
+    ])
+    error_message = "n8n_credentials_overwrite_secret_ref.name must have each dot-separated label 63 characters or fewer, this module's stricter Secret-name label limit."
+  }
+
+  validation {
     condition = (
       var.n8n_credentials_overwrite_secret_ref == null ? true :
       can(regex("^[-._a-zA-Z0-9]+$", var.n8n_credentials_overwrite_secret_ref.key))
@@ -553,6 +560,14 @@ variable "n8n_image_pull_secrets" {
       for name in var.n8n_image_pull_secrets : length(name) <= 253
     ])
     error_message = "Every n8n_image_pull_secrets entry must be 253 characters or fewer, the Kubernetes limit on a secret name."
+  }
+
+  validation {
+    condition = alltrue([
+      for name in var.n8n_image_pull_secrets :
+      alltrue([for label in split(".", name) : length(label) <= 63])
+    ])
+    error_message = "Every n8n_image_pull_secrets entry must have each dot-separated label 63 characters or fewer, this module's stricter Secret-name label limit."
   }
 
   validation {
@@ -2948,8 +2963,11 @@ variable "n8n_otel_exporter_otlp_headers_secret_ref" {
       var.n8n_otel_exporter_otlp_headers_secret_ref == null ? true :
       can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.n8n_otel_exporter_otlp_headers_secret_ref.name))
       && length(var.n8n_otel_exporter_otlp_headers_secret_ref.name) <= 253
+      && alltrue([
+        for label in split(".", var.n8n_otel_exporter_otlp_headers_secret_ref.name) : length(label) <= 63
+      ])
     )
-    error_message = "n8n_otel_exporter_otlp_headers_secret_ref.name must be a DNS-1123 subdomain of 253 characters or fewer, which is what Kubernetes requires of a Secret name: lowercase alphanumerics, hyphens and dots, starting and ending with an alphanumeric (e.g. \"n8n-otel-headers\")."
+    error_message = "n8n_otel_exporter_otlp_headers_secret_ref.name must be a DNS-1123 subdomain of 253 characters or fewer, with every dot-separated label 63 characters or fewer per this module's stricter Secret-name rule: lowercase alphanumerics, hyphens and dots, starting and ending with an alphanumeric (e.g. \"n8n-otel-headers\")."
   }
 
   validation {
@@ -3070,6 +3088,14 @@ variable "n8n_extra_env_from_secret" {
       can(regex("^[a-zA-Z0-9._-]{1,253}$", e.secret_key))
     ])
     error_message = "Each n8n_extra_env_from_secret entry needs a secret_name that is a valid RFC 1123 subdomain (lowercase alphanumerics, - and ., starting and ending alphanumeric) and a secret_key made only of alphanumerics, -, _ and . (both non-empty)."
+  }
+
+  validation {
+    condition = alltrue([
+      for e in var.n8n_extra_env_from_secret :
+      alltrue([for label in split(".", e.secret_name) : length(label) <= 63])
+    ])
+    error_message = "Every n8n_extra_env_from_secret secret_name must have each dot-separated label 63 characters or fewer, this module's stricter Secret-name label limit."
   }
 
   validation {
@@ -3265,6 +3291,14 @@ variable "n8n_dns_config" {
       )
     ])
     error_message = "n8n_dns_config.searches entries must each be a lowercase RFC 1123 subdomain of at most 253 characters, with underscores permitted and a bare \".\" or a single trailing dot accepted. This matches Kubernetes' relaxed search-path validation (RelaxedDNSSearchValidation, on by default since 1.33); clusters on 1.32 or older validate strictly at admission and additionally reject \".\" and any underscore, so avoid both if you target one."
+  }
+
+  validation {
+    condition = var.n8n_dns_config == null ? true : alltrue([
+      for s in coalesce(var.n8n_dns_config.searches, []) :
+      alltrue([for label in split(".", trimsuffix(s, ".")) : length(label) <= 63])
+    ])
+    error_message = "n8n_dns_config.searches entries must have each dot-separated label 63 characters or fewer, the DNS label limit."
   }
 
   validation {
