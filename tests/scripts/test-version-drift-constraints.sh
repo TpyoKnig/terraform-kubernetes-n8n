@@ -89,9 +89,16 @@ check_case "1.2.3" "1.2.3" 0
 check_case "1.2.3" "1.2.4" 1
 check_case "= 1.2.3" "1.2.3" 0
 check_case "!= 1.2.3" "1.2.3" 1
+check_case "!= 1.2.3" "1.2.4" 0
 check_case "> 1.0.0" "1.0.0" 1
+check_case "> 1.0.0" "0.9.9" 1
+check_case "> 1.0.0" "1.0.1" 0
 check_case "<= 1.0.0" "1.0.0" 0
+check_case "<= 1.0.0" "0.9.9" 0
+check_case "<= 1.0.0" "1.0.1" 1
 check_case "< 1.0.0" "1.0.0" 1
+check_case "< 1.0.0" "0.9.9" 0
+check_case "< 1.0.0" "1.0.1" 1
 
 # ── Unparseable constraints ─────────────────────────────────────────────────
 check_case "" "1.0.0" 2
