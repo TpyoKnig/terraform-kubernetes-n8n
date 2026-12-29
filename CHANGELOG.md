@@ -364,9 +364,10 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   of the API and execution checks; a failing `kubectl get scaledobject` is
   reported instead of aborting the script under `set -e`; and the queue
   workflow now runs a JS Code node when the worker runner sidecar exists
-  and a Python Code node when the launcher config the sidecar loads lists a
-  python runner (an info line says when Python is not exercised;
-  `SMOKE_SKIP_PYTHON=true` leaves it out). A not-Ready worker
+  and a Python Code node when the sidecar's mounted launcher config enables a
+  Python runner, or (without that ConfigMap) the runner image's default config
+  enables one. An info line says when Python is not exercised;
+  `SMOKE_SKIP_PYTHON=true` leaves it out. A not-Ready worker
   `ScaledObject` already failed here and still does.
   Ported from `n8n-io/terraform-aws-n8n#155`; its multi-main leader check
   has no counterpart because this module never runs multi-main.
