@@ -29,8 +29,9 @@
 #     comma-separated combination of ~>, >=, >, <=, <, != and = (or a bare
 #     version) is evaluated against the latest release via
 #     tests/scripts/lib/constraints.sh.
-#   - The CI toolchain this repo pins (terraform, tflint, helm, terraform-docs
-#     via GitHub releases; checkov via PyPI; markdownlint-cli via npm).
+#   - The CI toolchain this repo pins (terraform, tflint, helm, tofu,
+#     terraform-docs via GitHub releases; checkov via PyPI; markdownlint-cli
+#     via npm).
 #   - The n8n Helm chart, against its own oci://ghcr.io/n8n-io/n8n-helm-chart
 #     registry's anonymous tag list (a short-lived unauthenticated token
 #     plus the Docker Distribution tags/list API; filtered to plain X.Y.Z
@@ -245,6 +246,7 @@ done <<'EOF'
 terraform|hashicorp/terraform|TF_VERSION
 tflint|terraform-linters/tflint|TFLINT_VERSION
 helm|helm/helm|HELM_VERSION
+tofu|opentofu/opentofu|TOFU_VERSION
 EOF
 
 pinned_tfdocs="$(sed -n 's/^[[:space:]]*TERRAFORM_DOCS_VERSION:[[:space:]]*\(v[0-9][^[:space:]]*\)/\1/p' "$WORKFLOW" | head -1)"

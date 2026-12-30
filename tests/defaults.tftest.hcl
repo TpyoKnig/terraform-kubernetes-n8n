@@ -5775,6 +5775,13 @@ run "image_pull_secrets_hand_the_service_account_to_the_module" {
     condition     = one(kubernetes_service_account_v1.n8n[*].metadata[0].name) == "n8n-pull"
     error_message = "The module must create the account it points the chart at."
   }
+
+  assert {
+    condition = toset([
+      for secret in one(kubernetes_service_account_v1.n8n[*].image_pull_secret) : secret.name
+    ]) == toset(["registry-creds"])
+    error_message = "The module-managed ServiceAccount must attach every configured image pull secret."
+  }
 }
 
 run "n8n_image_pull_secrets_rejects_an_overlong_label" {

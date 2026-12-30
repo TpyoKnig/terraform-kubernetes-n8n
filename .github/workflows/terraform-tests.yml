@@ -67,9 +67,8 @@ env:
   # release. test-opentofu below is the only job that reads this.
   TOFU_VERSION: "1.13.2"
   TFLINT_VERSION: "v0.66.0"
-  # Pinned for the helm-render job; the one Helm every local `task chart-check`
-  # run is also expected to use (check-n8n-chart.sh's output can differ across
-  # Helm majors).
+  # Pinned for the helm-render CI job. Local `task chart-check` should use the
+  # same version for comparable output; check-n8n-chart.sh can differ by Helm major.
   HELM_VERSION: "v4.3.1"
   # NOTE: the tflint job resolves its config with `git rev-parse --show-toplevel`
   # rather than an env var here. `${{ github.workspace }}` is empty on the
@@ -188,7 +187,7 @@ jobs:
   # so a registry outage fails the job; that is the price of rendering the
   # real chart rather than a copy of it. No cluster, no credentials. HELM_VERSION
   # is a single pin; azure/setup-helm downloads the build for the runner's own
-  # architecture, so this runs on the arm64 self-hosted runner too.
+  # architecture.
   helm-render:
     name: Helm values render against the pinned chart
     runs-on: ubuntu-latest

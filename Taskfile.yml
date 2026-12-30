@@ -201,11 +201,11 @@ tasks:
     desc: >-
       Render this module's own values tree through the pinned n8n Helm chart
       and assert the behaviors this module's code and tests depend on. CI
-      runs it as the helm-render job. Needs helm at HELM_VERSION (see
-      .github/workflows/terraform-tests.yml), jq, openssl, and network
-      access to pull the chart. No cluster, no credentials, no plan or apply.
-      Requires terraform init -backend=false at the module root, which the
-      `init` task runs.
+      runs it as the helm-render job with Helm at HELM_VERSION (see
+      .github/workflows/terraform-tests.yml); use that version locally for
+      comparable output. Needs jq, openssl and a chart pull unless
+      N8N_CHART_DIR points at a local chart. No cluster or credentials.
+      Requires terraform init -backend=false at the module root; `init` runs it.
     deps: [init]
     cmds:
       - ./tests/scripts/check-n8n-chart.sh
