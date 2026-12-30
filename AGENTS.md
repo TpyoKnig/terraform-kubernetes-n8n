@@ -303,11 +303,11 @@ condition = var.create_database ? (var.db_host == null && var.db_password == nul
 condition = !var.create_database || (var.db_host == null && var.db_password == null)
 ```
 
-This is a correctness rule on this module's declared floor, not a style
-preference. Terraform's `&&` and `||` only short-circuit from version 1.12
+This was a correctness rule while the floor was 1.11, and stays as the
+house style. Terraform's `&&` and `||` only short-circuit from version 1.12
 onward (confirmed in terraform-aws-n8n#183 and terraform-azurerm-n8n#56, and
-by this module's own `terraform test` failure on the `>= 1.11` floor), one
-minor above the floor this module declares. Below 1.12, `!guard || body`
+by this module's own `terraform test` failure on the old `>= 1.11` floor);
+the floor is now 1.13, so both forms behave the same. Below 1.12, `!guard || body`
 evaluates both operands regardless of `guard`: a `check` condition whose
 right side reads an unknown resource attribute becomes unknown itself and
 fails `terraform test` with "Check block assertion known after apply", and a
@@ -318,39 +318,39 @@ carried exactly that shape; it is now written `var.x == null ? true : (...)`,
 matching every existing `check` block. Write the ternary form in both: nest
 rather than chaining `||` inside the body.
 
-CI's `test` job pins a Terraform newer than 1.12 (see "The floor is
-`>= 1.11`" below), so it short-circuits and would pass either form. The
-`test-floor` job exists for exactly this reason: it runs the same suites on
-`TF_FLOOR_VERSION`, this module's declared floor, which does not
-short-circuit, so it is the only CI job that would have caught the
-`shared_storage_class` bug. Run the suite against the floor binary before
-claiming a guard-style change is safe; `test` alone will not catch a
-regression here.
+Both CI jobs now short-circuit (see "The floor is `>= 1.13`" below), so
+either form passes; keep the ternary form for consistency. The `test-floor`
+job still runs the same suites on `TF_FLOOR_VERSION`, this module's declared
+floor.
 
-#### The floor is `>= 1.11`
+#### The floor is `>= 1.13`
 
-Declared as `required_version = ">= 1.11"` everywhere: root, both submodules
+Declared as `required_version = ">= 1.13"` everywhere: root, both submodules
 and all seven examples, each in its own `versions.tf`. Matched by CI's
 `TF_VERSION` pin for the `test` job and `TF_FLOOR_VERSION` for the
 `test-floor` job, which runs every suite a second time on the floor itself
 (`tests/scripts/check-terraform-floor.sh` fails the job if the two drift
-apart). The floor moved up from `>= 1.9` because `override_resource`'s
+apart). The floor moved up from `>= 1.9` to `>= 1.11` because `override_resource`'s
 `override_during` attribute, which some runs need to assert a plan-time
 value on a resource the same configuration creates, arrived in 1.11
 (hashicorp/terraform#36227) and is silently ignored before it. A silently
 ignored override does not error; it turns the documented `terraform test`
 command into a confusing assertion failure, which is the worst way to learn
-about a version constraint. Terraform's short-circuit evaluation of `&&` and
-`||` is unrelated and arrived later, in 1.12, one minor above this floor: see
-"Write guard-style `check` conditions" above for why that still matters at
-`>= 1.11`.
+about a version constraint. It then moved to `>= 1.13` (terraform-aws-n8n#183):
+`terraform test` on 1.12.x and earlier leaves about one provider process
+running per run block (measured: 199 processes and 14 GB after about 185
+runs on 1.12.0), so large test suites can exhaust a
+16 GB runner; 1.13.0 stays at 5 processes. `terraform init` on 1.12 or older
+now fails with an unsupported Terraform Core version error. Short-circuit
+evaluation of `&&`/`||` (1.12) is therefore guaranteed, but the ternary guard
+style is kept: see "Write guard-style `check` conditions" above.
 
 Keep all ten declarations (root, both submodules, all seven examples) and
 both CI version pins (`TF_VERSION`, `TF_FLOOR_VERSION`) in step when bumping.
 A floor CI does not exercise on a real Terraform binary is a claim nobody is
-checking, which is also why `test-floor` runs the full `terraform test`
-suite rather than only `validate`: that is where the short-circuit gap
-actually surfaces.
+checking, which is also why `test-floor` runs the same full suite rather than
+only `validate`: it proves the supported floor runs the suite; the Terraform
+1.12 process leak that forced the bump was measured before it.
 
 **Recommended pattern** when end-to-end wiring cannot be tested under mocks:
 
@@ -546,11 +546,11 @@ block would silently stop proving those runs locally even though
 `terraform test`'s default directory no longer reaches them.
 
 The loop above uses whichever `terraform` is on `PATH`. CI's `test-floor` job
-(see "The floor is `>= 1.11`") also runs `terraform test` against
+(see "The floor is `>= 1.13`") also runs `terraform test` against
 `TF_FLOOR_VERSION`, the lowest Terraform this module claims to support, which
-does not short-circuit `&&`/`||` (that arrived in 1.12). A change to a guard
-condition is not verified locally by the loop above alone: install the floor
-binary (e.g. via `tfenv install 1.11.4` or an unpacked release zip) and
+is the oldest release the module's `terraform test` suites run on. A change
+to HCL syntax or functions is not verified locally by the loop above alone:
+install the floor binary (e.g. via `tfenv install 1.13.5` or an unpacked release zip) and
 re-run at least `terraform test` at each root with it on `PATH`, or point
 `PATH` at it for one invocation. `task terraform-floor` /
 `tests/scripts/check-terraform-floor.sh` checks the declared floor and

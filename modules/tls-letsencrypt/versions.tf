@@ -6,7 +6,7 @@
 # a ClusterIssuer without deploying n8n at all.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.13"
 
   required_providers {
     kubectl = {

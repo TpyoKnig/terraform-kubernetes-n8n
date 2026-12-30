@@ -3,9 +3,9 @@
 
 terraform {
   # Matches every other example's floor and the module's own required_version.
-  # See AGENTS.md → "The floor is >= 1.11" for the coupling to override_during
-  # and the check-block short-circuit fix.
-  required_version = ">= 1.11"
+  # See AGENTS.md → "The floor is >= 1.13" for the test-runner leak rationale.
+  # The shared floor also retains the earlier override_during requirement.
+  required_version = ">= 1.13"
 
   required_providers {
     kubernetes = {

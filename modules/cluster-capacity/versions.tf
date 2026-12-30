@@ -6,7 +6,7 @@
 # caller who wants the same sizing diagnostic against their own numbers.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.13"
 
   required_providers {
     kubernetes = {

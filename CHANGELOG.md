@@ -28,6 +28,17 @@ default `n8n_image_tag`, n8n `2.49.6` -> `3.4.1`. Read
 [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#chart-1210-to-200-n8n-2496-to-341)
 before you apply. The changes that need a decision or an action:
 
+- **BREAKING: Terraform 1.13 or newer is required**
+  (n8n-io/terraform-aws-n8n#183, n8n-io/terraform-aws-n8n#189). Every `required_version` (root,
+  both submodules and all examples) moves from `>= 1.11` to `>= 1.13`, so
+  `terraform init` on 1.11 or 1.12 fails with an unsupported Terraform Core
+  version error. Upgrade the CLI locally and in automation; adjust any caller
+  `required_version` with no overlap with `>= 1.13` before using this release.
+  Preserve deliberate higher minimums. `terraform test` on 1.12.x and earlier
+  leaks about one provider process per run block, which
+  is why the floor is 1.13 and not 1.12. CI's `TF_FLOOR_VERSION` is now
+  `1.13.5`. No inputs, outputs, resources or state change. Stay on the
+  previous module release to keep Terraform 1.11 or 1.12.
 - **BREAKING: n8n 3.0's database migration is one-way.** n8n 3.0 changes the
   database on its first start, and n8n 2.x cannot run against it
   afterwards. In n8n 2.x, open **Settings > Migration Report** and fix what it

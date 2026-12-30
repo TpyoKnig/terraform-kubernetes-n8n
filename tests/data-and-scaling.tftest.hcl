@@ -13,7 +13,7 @@
 # tests/scripts/smoke-test.sh instead.
 #
 # Run: terraform test
-#   (from the module root - requires terraform >= 1.11)
+#   (from the module root - requires terraform >= 1.13)
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}

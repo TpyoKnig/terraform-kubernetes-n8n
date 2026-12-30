@@ -15,7 +15,7 @@
 # rather than on the rendered Ingress objects.
 #
 # Run: terraform test
-#   (from examples/homelab-split-ingress/, mocks require terraform >= 1.11)
+#   (from examples/homelab-split-ingress/, mocks require terraform >= 1.13)
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
