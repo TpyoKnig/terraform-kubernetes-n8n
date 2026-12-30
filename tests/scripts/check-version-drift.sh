@@ -29,8 +29,8 @@
 #     comma-separated combination of ~>, >=, >, <=, <, != and = (or a bare
 #     version) is evaluated against the latest release via
 #     tests/scripts/lib/constraints.sh.
-#   - The CI toolchain this repo pins (terraform, tflint, terraform-docs via
-#     GitHub releases; checkov via PyPI; markdownlint-cli via npm).
+#   - The CI toolchain this repo pins (terraform, tflint, helm, terraform-docs
+#     via GitHub releases; checkov via PyPI; markdownlint-cli via npm).
 #   - The n8n Helm chart, against its own oci://ghcr.io/n8n-io/n8n-helm-chart
 #     registry's anonymous tag list (a short-lived unauthenticated token
 #     plus the Docker Distribution tags/list API; filtered to plain X.Y.Z
@@ -231,7 +231,7 @@ fi
 echo
 
 # ── CI toolchain this repo's CI pins ────────────────────────────────────────────
-# terraform/tflint/terraform-docs are each pinned via a top-level env var
+# terraform/tflint/helm/terraform-docs are each pinned via a top-level env var
 # terraform-tests.yml also reads (or, for terraform-docs, a job-level env
 # var); checkov is pinned the same way but published to PyPI, not GitHub
 # releases, so it gets its own lookup below. A `tool|repo|env` list read line
@@ -244,6 +244,7 @@ while IFS='|' read -r tool repo env_name; do
 done <<'EOF'
 terraform|hashicorp/terraform|TF_VERSION
 tflint|terraform-linters/tflint|TFLINT_VERSION
+helm|helm/helm|HELM_VERSION
 EOF
 
 pinned_tfdocs="$(sed -n 's/^[[:space:]]*TERRAFORM_DOCS_VERSION:[[:space:]]*\(v[0-9][^[:space:]]*\)/\1/p' "$WORKFLOW" | head -1)"
