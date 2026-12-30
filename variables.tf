@@ -392,7 +392,7 @@ variable "n8n_extra_helm_values" {
   }
   validation {
     condition = length(var.n8n_image_pull_secrets) == 0 ? true : (
-      try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {}) != null &&
+      can(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {}))) &&
       !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "name") &&
       !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "create")
     )
@@ -401,7 +401,7 @@ variable "n8n_extra_helm_values" {
 
   validation {
     condition = var.n8n_task_runners_enabled ? (
-      try(yamldecode(var.n8n_extra_helm_values).taskRunners, {}) != null &&
+      can(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {}))) &&
       !contains(
         try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []),
         "customConfig"

@@ -220,6 +220,20 @@ run "extra_values_cannot_override_the_module_managed_service_account" {
 
   expect_failures = [var.n8n_extra_helm_values]
 }
+run "extra_values_cannot_disable_the_module_managed_service_account" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = ["registry-creds"]
+    n8n_image_repository   = "registry.example.com/n8n"
+    n8n_extra_helm_values  = <<-YAML
+      serviceAccount:
+        create: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
 
 run "extra_values_cannot_remove_the_module_managed_service_account" {
   command = plan
@@ -229,6 +243,32 @@ run "extra_values_cannot_remove_the_module_managed_service_account" {
     n8n_image_repository   = "registry.example.com/n8n"
     n8n_extra_helm_values  = <<-YAML
       serviceAccount: null
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+run "extra_values_must_keep_the_module_managed_service_account_as_a_map" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = ["registry-creds"]
+    n8n_image_repository   = "registry.example.com/n8n"
+    n8n_extra_helm_values  = <<-YAML
+      serviceAccount: []
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+run "extra_values_cannot_set_a_scalar_module_managed_service_account" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = ["registry-creds"]
+    n8n_image_repository   = "registry.example.com/n8n"
+    n8n_extra_helm_values  = <<-YAML
+      serviceAccount: disabled
     YAML
   }
 
@@ -293,6 +333,19 @@ run "extra_values_cannot_disable_the_task_runner_config" {
 
   expect_failures = [var.n8n_extra_helm_values]
 }
+run "extra_values_cannot_disable_module_managed_task_runners" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners:
+        enabled: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
 
 run "extra_values_cannot_remove_the_task_runner_config_parent" {
   command = plan
@@ -301,6 +354,30 @@ run "extra_values_cannot_remove_the_task_runner_config_parent" {
     n8n_task_runners_enabled = true
     n8n_extra_helm_values    = <<-YAML
       taskRunners: null
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+run "extra_values_must_keep_the_task_runner_config_parent_as_a_map" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners: disabled
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+run "extra_values_cannot_set_a_list_as_the_task_runner_config_parent" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners: []
     YAML
   }
 
