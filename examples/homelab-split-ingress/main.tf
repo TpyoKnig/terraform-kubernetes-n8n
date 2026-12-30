@@ -72,8 +72,8 @@ module "n8n" {
   # covers adding continuous archiving when it stops being acceptable.
   cnpg_backup_acknowledged = false
 
-  # Task runners on so Python Code nodes work (adds the runner sidecar to main
-  # and worker pods; the base n8n image ships no Python).
+  # Task runners on so Python Code nodes work (adds the runner sidecar to worker
+  # pods, where queue mode runs code; the base n8n image ships no Python).
   n8n_task_runners_enabled = true
 
   # Counted by the caller, because with create_ingress = false the module

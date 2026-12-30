@@ -391,11 +391,7 @@ locals {
     "N8N_EXECUTION_DATA_STORAGE_MODE", # [module]
     # Rendered by the chart from module values (identity, topology, storage).
     # DB_*, QUEUE_* and N8N_RUNNERS_* are covered by n8n_managed_env_prefixes.
-    # OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS is retired: chart 2.0 no longer sets
-    # it and n8n 3.0 always runs manual executions on workers in queue mode, so
-    # it only brings back the deprecation warning n8n logs while it is set.
-    "EXECUTIONS_MODE",                      # [chart]
-    "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS", # [module]
+    "EXECUTIONS_MODE", # [chart]
     # Owned by the four n8n_executions_data_save_* inputs, which the chart
     # renders unconditionally from executions.data.*. No EXECUTIONS_DATA_SAVE_
     # prefix exists in n8n_managed_env_prefixes (unlike DB_/QUEUE_/
@@ -462,12 +458,7 @@ locals {
     # (service.port), so an env.shared override fails the chart's own render.
     "N8N_PORT",                            # [chart]
     "N8N_DISABLE_PRODUCTION_MAIN_PROCESS", # [chart]
-    # Retired with n8n 3.0 and chart 2.0.0: the runner image decides whether
-    # Python runs, and n8n no longer reads this name (see
-    # n8n_task_runner_python_enabled). Rejected so it cannot bring the
-    # deprecation warning back.
-    "N8N_NATIVE_PYTHON_RUNNER", # [module]
-    "TZ",                       # [chart]
+    "TZ",                                  # [chart]
     # Owned by n8n_timezone alongside TZ: the chart renders TZ from
     # config.timezone, and the module emits this one in env.shared because
     # Schedule Triggers read it and no chart template renders it. One input,
@@ -523,6 +514,30 @@ locals {
     # for a caller who wants a limit on mains and webhook processors too.
     (var.n8n_worker_concurrency != null || var.n8n_execution_concurrency_limit != -1) ? ["N8N_CONCURRENCY_PRODUCTION_LIMIT"] : [],
   )
+
+  # Env vars n8n has deprecated and logs a warning for on every start while
+  # they are set. This module never sets them, and n8n_extra_env and
+  # n8n_extra_env_from_secret reject them so a caller cannot bring the warning
+  # back. Kept apart from n8n_managed_env_names: nothing here is owned by a
+  # module input or rendered by the chart, so the right message is "remove it",
+  # not "use the typed input".
+  n8n_deprecated_env_names = [
+    # Chart 1.14.0 dropped s3.storage.availableModes and the variable with it;
+    # n8n 2.x ignores it. The binary data mode is n8n_binary_data_mode.
+    "N8N_AVAILABLE_BINARY_DATA_MODES",
+    # Superseded by N8N_WEBHOOK_URL in n8n 2.30.0, which this module renders
+    # from n8n_webhook_url on every path. Chart 2.0 does not render it under its
+    # old name either.
+    "WEBHOOK_URL",
+    # Retired with n8n 3.0 and chart 2.0.0: n8n runs manual executions on
+    # workers in queue mode whatever this says, the chart no longer sets it, and
+    # n8n logs a warning while it is set.
+    "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS",
+    # Retired with n8n 3.0 and chart 2.0.0: the runner image decides whether
+    # Python runs, and n8n no longer reads this name (see
+    # n8n_task_runner_python_enabled).
+    "N8N_NATIVE_PYTHON_RUNNER",
+  ]
 
   # Whole env-var families the module/chart owns, matched by prefix so the guard
   # stays correct when the chart adds new members. This intentionally fails
