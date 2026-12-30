@@ -5335,6 +5335,295 @@ run "image_keys_stay_unset_when_the_caller_names_nothing" {
   }
 }
 
+run "a_task_runner_image_repository_reaches_the_chart" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "registry.example.com/n8nio/runners"
+  }
+
+  assert {
+    condition     = local.k8s_values_task_runners.taskRunners.image.repository == "registry.example.com/n8nio/runners"
+    error_message = "n8n_task_runner_image_repository must render taskRunners.image.repository."
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_task_runners.taskRunners.image), "tag")
+    error_message = "taskRunners.image.tag must stay omitted when only the repository is set."
+  }
+}
+
+run "task_runner_image_repository_and_tag_share_one_image_object" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "registry.example.com/n8nio/runners"
+    n8n_task_runner_image_tag        = "3.4.1"
+  }
+
+  assert {
+    condition     = local.k8s_values_task_runners.taskRunners.image.repository == "registry.example.com/n8nio/runners" && local.k8s_values_task_runners.taskRunners.image.tag == "3.4.1"
+    error_message = "taskRunners.image must carry both repository and tag, not one overwriting the other."
+  }
+}
+
+run "task_runner_image_repository_is_ignored_when_runners_are_disabled" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled         = false
+    n8n_task_runner_image_repository = "registry.example.com/n8nio/runners"
+  }
+
+  assert {
+    condition     = !contains(keys(local.k8s_values_task_runners.taskRunners), "image")
+    error_message = "taskRunners.image must be omitted when task runners are disabled."
+  }
+
+  # The warning is the plan-time counterpart of this omission.
+  expect_failures = [check.task_runner_image_repository_requires_task_runners]
+}
+
+run "task_runner_image_repository_rejects_scheme_prefix" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "https://registry.example.com/n8nio/runners"
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+run "task_runner_image_repository_rejects_inline_tag" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "registry.example.com/n8nio/runners:3.4.1"
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+run "task_runner_image_repository_rejects_empty_string" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = ""
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+# Docker's 255-character limit applies to the repository path after it
+# normalizes the reference (distribution/reference v0.6.0), not to the whole
+# string. The registry host does not count, and a single-component Docker Hub
+# name counts an implicit "library/" prefix. Each pair below is the last
+# accepted and first rejected length for one side of that rule, on both
+# repository inputs. An accepting run carries no assert: a rejected value
+# fails the plan, so a run that plans cleanly is the whole check.
+run "image_repositories_accept_255_character_path_behind_a_registry" {
+  command = plan
+
+  variables {
+    n8n_image_repository             = "registry.example.com/${join("", [for _ in range(255) : "a"])}"
+    n8n_image_tag                    = "3.4.1"
+    n8n_task_runner_image_repository = "registry.example.com/${join("", [for _ in range(255) : "a"])}"
+    n8n_task_runner_image_tag        = "3.4.1"
+  }
+}
+
+run "image_repository_rejects_256_character_path_behind_a_registry" {
+  command = plan
+
+  variables {
+    n8n_image_repository = "registry.example.com/${join("", [for _ in range(256) : "a"])}"
+  }
+
+  expect_failures = [var.n8n_image_repository]
+}
+
+run "task_runner_image_repository_rejects_256_character_path_behind_a_registry" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "registry.example.com/${join("", [for _ in range(256) : "a"])}"
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+run "image_repositories_accept_247_character_bare_name" {
+  command = plan
+
+  variables {
+    n8n_image_repository             = join("", [for _ in range(247) : "a"])
+    n8n_image_tag                    = "3.4.1"
+    n8n_task_runner_image_repository = join("", [for _ in range(247) : "a"])
+    n8n_task_runner_image_tag        = "3.4.1"
+  }
+}
+
+run "image_repository_rejects_248_character_bare_name" {
+  command = plan
+
+  variables {
+    n8n_image_repository = join("", [for _ in range(248) : "a"])
+  }
+
+  expect_failures = [var.n8n_image_repository]
+}
+
+run "task_runner_image_repository_rejects_248_character_bare_name" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = join("", [for _ in range(248) : "a"])
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+# "a_b.c" contains a dot, so Docker first takes it for a registry host, but a
+# host label cannot contain "_", so Parse counts it as part of the path: the
+# whole 255- or 256-character string is the path here.
+run "image_repositories_accept_255_character_path_with_underscore_first_component" {
+  command = plan
+
+  variables {
+    n8n_image_repository             = "a_b.c/${join("", [for _ in range(249) : "a"])}"
+    n8n_image_tag                    = "3.4.1"
+    n8n_task_runner_image_repository = "a_b.c/${join("", [for _ in range(249) : "a"])}"
+    n8n_task_runner_image_tag        = "3.4.1"
+  }
+}
+
+run "image_repository_rejects_256_character_path_with_underscore_first_component" {
+  command = plan
+
+  variables {
+    n8n_image_repository = "a_b.c/${join("", [for _ in range(250) : "a"])}"
+  }
+
+  expect_failures = [var.n8n_image_repository]
+}
+
+run "task_runner_image_repository_rejects_256_character_path_with_underscore_first_component" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "a_b.c/${join("", [for _ in range(250) : "a"])}"
+  }
+
+  expect_failures = [var.n8n_task_runner_image_repository]
+}
+
+# ── Runner repository plan-time warnings ──────────────────────────────────────
+
+run "task_runner_image_repository_without_task_runners_warns" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled         = false
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+
+  expect_failures = [check.task_runner_image_repository_requires_task_runners]
+}
+
+run "task_runner_image_repository_with_task_runners_draws_no_warning" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+}
+
+# A runner repository with no tag falls back to n8n_image_tag. A non-version
+# one is a tag the runner repository is unlikely to publish.
+run "custom_task_runner_repository_with_a_custom_app_tag_warns" {
+  command = plan
+
+  variables {
+    n8n_image_tag                    = "3.4.1-mypackages"
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+
+  expect_failures = [check.custom_task_runner_repository_needs_an_explicit_tag]
+}
+
+# The module's own default tag is a bare version, so a mirror of the stock
+# runners image resolves correctly with no tag set: the warning stays quiet.
+run "custom_task_runner_repository_on_the_default_tag_draws_no_warning" {
+  command = plan
+
+  variables {
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+}
+
+run "custom_task_runner_repository_with_a_runner_tag_draws_no_warning" {
+  command = plan
+
+  variables {
+    n8n_image_tag                    = "3.4.1-mypackages"
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+    n8n_task_runner_image_tag        = "3.4.1"
+  }
+}
+
+# Both repositories custom, a non-version app tag, and no runner tag. The
+# sidecar pulls from the custom runner repository, not n8nio/runners, so only
+# the repository-aware check may fire; the run fails if the older
+# public-repository check fires too.
+run "custom_image_and_runner_repository_without_runner_tag_warns_once" {
+  command = plan
+
+  variables {
+    n8n_image_repository             = "myregistry.example.com/n8n"
+    n8n_image_tag                    = "3.4.1-mypackages"
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+
+  expect_failures = [check.custom_task_runner_repository_needs_an_explicit_tag]
+}
+
+# The rescoped check still fires for the default runner repository.
+run "custom_image_with_the_default_runner_repository_still_warns" {
+  command = plan
+
+  variables {
+    n8n_image_repository = "myregistry.example.com/n8n"
+    n8n_image_tag        = "3.4.1-mypackages"
+  }
+
+  expect_failures = [check.custom_image_tag_needs_a_task_runner_tag]
+}
+
+# Only the runner repository is set, so the ServiceAccount's pull secrets still
+# have an image to authenticate: the check stays silent.
+run "image_pull_secrets_with_only_a_runner_mirror_do_not_warn" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets           = ["registry-creds"]
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+  }
+}
+
+# Disabling task runners removes the justification a lone runner mirror gave:
+# the sidecar never deploys, so the secrets go unused.
+run "image_pull_secrets_with_a_disabled_runner_mirror_warns" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets           = ["registry-creds"]
+    n8n_task_runner_image_repository = "myregistry.example.com/runners"
+    n8n_task_runners_enabled         = false
+  }
+
+  expect_failures = [check.task_runner_image_repository_requires_task_runners, check.image_pull_secrets_need_a_custom_image]
+}
+
 # ── Pod shutdown budget ───────────────────────────────────────────────────────
 # n8n_termination_grace_period reached N8N_GRACEFUL_SHUTDOWN_TIMEOUT (through
 # the chart's redis.worker.timeout) and nothing else. The pod's own

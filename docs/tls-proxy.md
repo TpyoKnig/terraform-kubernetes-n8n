@@ -80,12 +80,11 @@ The task runner sidecar is a separate container. It does not get
 Code nodes that make their own TLS connections from inside the runner
 therefore do not trust the private CA. Reaching the sidecar at all needs a
 custom build of the `n8nio/runners` image that carries the CA in its own
-trust store. No dedicated module input sets the runner image's repository
-(only `n8n_task_runner_image_tag` is exposed, pinning the tag on that fixed
-repository); `n8n_extra_helm_values` can still set
-`taskRunners.image.repository` as a raw overlay, merged after the module's
-own values. `n8n_extra_env` does not reach the sidecar either, so there is
-no environment-variable route to it.
+trust store, which `n8n_task_runner_image_repository` (with
+`n8n_task_runner_image_tag`) points the sidecar at. `n8n_extra_helm_values`
+can still set `taskRunners.image.repository` as a raw overlay, merged after
+the module's own values. `n8n_extra_env` does not reach the sidecar either, so
+there is no environment-variable route to it.
 
 ## Inbound: `n8n_proxy_hops`
 

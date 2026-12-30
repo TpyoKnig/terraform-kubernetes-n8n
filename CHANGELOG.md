@@ -145,6 +145,25 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   change. Plan-time warnings fire when pause is set without
   `k8s_keda_installed`, or a held count is set without pause. Ports
   `n8n-io/terraform-aws-n8n#145`.
+- **`n8n_task_runner_image_repository`** (default `null`, chart
+  `taskRunners.image.repository`). Overrides the task runner sidecar's image
+  repository (`n8nio/runners` by default), independently of
+  `n8n_image_repository`, so the application and runner images can come from
+  different mirrors. Omitted when null. Same bare-repository validation (no
+  scheme, tag or digest) as `n8n_image_repository`, whose reference pattern
+  now lives in `local.image_repository_regex` and is shared. Ports
+  `n8n-io/terraform-aws-n8n#168`. Two new plan-time warnings come with it:
+  `check.task_runner_image_repository_requires_task_runners` (set while
+  `n8n_task_runners_enabled = false`, so it is ignored) and
+  `check.custom_task_runner_repository_needs_an_explicit_tag` (no runner tag
+  while `n8n_image_tag` is not a bare version, so the fallback tag is one the
+  runner repository is unlikely to publish; quiet on the module's default
+  version tag). That second check replaces
+  `check.custom_image_tag_needs_a_task_runner_tag` when a custom runner
+  repository is set, since the sidecar no longer pulls `n8nio/runners`, so the
+  two never fire together. `check.image_pull_secrets_need_a_custom_image` no
+  longer warns when only the runner repository is set and task runners are
+  enabled.
 - `tests/scripts/test-version-drift-constraints.sh`, an offline unit test for
   `tests/scripts/lib/constraints.sh`'s `constraint_accepts()` (this module's
   provider constraints plus the full operator grammar and error cases), with a
@@ -428,6 +447,14 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   a cluster that sat just over the old figure no longer warns. A chart
   prerelease keeps the conservative main allowance. Nothing on
   the cluster changes.
+- **Both image repository inputs apply Docker's 255-character limit to the
+  repository path, not the whole string.** Docker measures the path after
+  normalizing the reference (`distribution/reference` v0.6.0): the registry
+  host does not count, and a single-component Docker Hub name counts an
+  implicit `library/` prefix. A path of up to 255 characters behind a registry
+  host is now accepted, and a bare name of 248 to 255 characters, which Docker
+  could never pull, is now rejected at plan time. The limit is a validation of
+  its own with its own message.
 
 ## [0.5.1], Live-validation follow-ups
 
