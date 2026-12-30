@@ -127,9 +127,12 @@ for about 50 seconds while main restarted; webhooks kept answering. See
 - Infrastructure-only mode, ported from n8n-io/terraform-aws-n8n#217 and #233.
   `create_n8n_workload = false` (default `true`, so the plan is unchanged and
   no resource address moves except `helm_release.n8n` -> `helm_release.n8n[0]`,
-  carried by a `moved` block) provisions the namespace, the CloudNativePG
-  `Cluster`, readiness Job and `Pooler`, Valkey, the CNPG LAN Service and the
-  Secrets the n8n release reads, and skips the n8n Helm release (with the
+  carried by a `moved` block) provisions the namespace when
+  `create_namespace = true`, CloudNativePG and its readiness Job when
+  `postgres_backend = "cnpg"`, the optional Pooler and CNPG LAN Service when
+  their inputs enable them, and Valkey when `redis_backend = "valkey"`. It
+  keeps module-owned Secrets the n8n release reads, subject to their inputs and
+  caller-owned Secret references, and skips the n8n Helm release (with the
   Ingress, `ScaledObject` and HPA it renders), the supplementary webhook
   Ingress and HPA, both `PodDisruptionBudget`s, the task-runner and
   binary-data ConfigMaps, the image-pull ServiceAccount and the metrics LAN
@@ -142,9 +145,8 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   precondition on `n8n_helm_values`. Setting it to `false` on a running
   deployment uninstalls n8n. Deviations from upstream: the flag is named for the
   workload, not "Kubernetes resources", because here every resource is one;
-  the module still calls the Kubernetes API and still creates the namespace and
-  the Secrets, since the backing services live in the cluster; the encryption
-  key is still generated; no example root. See
+  the module still calls the Kubernetes API, but namespace creation and
+  Secrets depend on their inputs. No example root. See
   [docs/infrastructure-only.md](./docs/infrastructure-only.md).
 - Ported from n8n-io/terraform-aws-n8n#206: `n8n_otel_exporter_otlp_headers_secret_ref`
   reads the OTLP header string (`N8N_OTEL_EXPORTER_OTLP_HEADERS`) from a

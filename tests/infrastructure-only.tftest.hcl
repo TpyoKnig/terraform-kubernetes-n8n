@@ -206,6 +206,35 @@ run "the_default_exposes_no_service_account_without_pull_secrets" {
     error_message = "With no pull secrets the chart owns the account, and only the task runner ConfigMap is in use at the defaults."
   }
 }
+run "extra_values_cannot_override_the_module_managed_service_account" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = ["registry-creds"]
+    n8n_image_repository   = "registry.example.com/n8n"
+    n8n_extra_helm_values  = <<-YAML
+      serviceAccount:
+        name: other-account
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "extra_values_cannot_override_the_task_runner_config_map_name" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners:
+        customConfig:
+          configMapName: other-config
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
 
 # ── The n8n 3.x image rule moves to the output ────────────────────────────────
 

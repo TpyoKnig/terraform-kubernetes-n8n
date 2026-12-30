@@ -22,9 +22,11 @@ services and Secrets in place.
 | Object | Condition |
 |---|---|
 | Namespace | `create_namespace = true` (the default) |
-| CloudNativePG `Cluster`, its readiness Job, the optional `Pooler` and the optional CNPG LAN Service | `postgres_backend = "cnpg"` (the default) |
+| CloudNativePG `Cluster` and its readiness Job | `postgres_backend = "cnpg"` (the default) |
+| Optional CNPG `Pooler` | `postgres_backend = "cnpg"` and `cnpg_pooler_enabled = true` |
+| Optional CNPG LAN Service | `postgres_backend = "cnpg"` and `cnpg_lan_expose.enabled = true` |
 | Valkey release and its auth Secret | `redis_backend = "valkey"` (the default) |
-| Secret `n8n-secrets` (the encryption key) | Unless `n8n_encryption_key_secret_ref` is set |
+| Secret `n8n-secrets` (the encryption key) | `n8n_encryption_key_secret_ref` is unset; the module writes this Secret using `n8n_encryption_key` or a generated key |
 | Secret `n8n-task-runner-token` | `n8n_task_runners_enabled = true` (the default) |
 | Secret `n8n-ca-bundle-secret` | `n8n_extra_ca_pem` is set |
 
@@ -65,9 +67,9 @@ services and Secrets in place.
 | `n8n_helm_values` (sensitive) | The values the module's own release would receive: a list of YAML documents, applied in order. The first is the module's, the second (if present) is `n8n_extra_helm_values` |
 | `n8n_chart_repository`, `n8n_chart_version` | Where and which chart to install |
 | `n8n_config_maps` | Name and data of each ConfigMap to create |
-| `n8n_service_account` | The account to create when image pull secrets are set, else `null` |
+| `n8n_service_account` | The account and pull secrets to create when `n8n_image_pull_secrets` is non-empty, else `null` |
 | `namespace`, `backing_services`, `n8n_service_name`, `n8n_webhook_service_name`, `n8n_service_port`, `n8n_webhook_path_prefixes`, `n8n_url` | Unchanged; the same names the values use |
-| `n8n_encryption_key` (sensitive) | Back it up. The module still generates it and writes `n8n-secrets` |
+| `n8n_encryption_key` (sensitive) | When the module owns the key, back up the Secret it writes; when `n8n_encryption_key_secret_ref` is set, back up that caller-owned Secret |
 
 ## Installing n8n
 
@@ -82,6 +84,7 @@ output "n8n_helm_values" {
 output "n8n_chart_repository" { value = module.n8n.n8n_chart_repository }
 output "n8n_chart_version" { value = module.n8n.n8n_chart_version }
 output "n8n_config_maps" { value = module.n8n.n8n_config_maps }
+output "n8n_service_account" { value = module.n8n.n8n_service_account }
 output "namespace" { value = module.n8n.namespace }
 ```
 
@@ -92,7 +95,7 @@ assume both.
 ```bash
 NS=$(terraform output -raw namespace)
 
-# ConfigMaps from the module (an empty list creates nothing).
+# ConfigMaps from the module (an empty map creates nothing).
 terraform output -json n8n_config_maps | jq --arg ns "$NS" '{
   apiVersion: "v1", kind: "List",
   items: (to_entries | map({apiVersion: "v1", kind: "ConfigMap",
@@ -102,6 +105,15 @@ terraform output -json n8n_config_maps | jq --arg ns "$NS" '{
 VALUES=$(mktemp)            # mktemp creates a file only you can read
 terraform output -json n8n_helm_values | jq -r '.[0]' > "$VALUES"
 
+SERVICE_ACCOUNT=$(terraform output -json n8n_service_account)
+if [ "$SERVICE_ACCOUNT" != "null" ]; then
+  printf '%s' "$SERVICE_ACCOUNT" | jq --arg ns "$NS" '
+    {apiVersion: "v1", kind: "ServiceAccount",
+     metadata: {name: .name, namespace: $ns},
+     imagePullSecrets: [.image_pull_secrets[] | {name: .}]}
+  ' | kubectl apply -f -
+fi
+
 helm upgrade --install n8n \
   "$(terraform output -raw n8n_chart_repository)/n8n" \
   --version "$(terraform output -raw n8n_chart_version)" \
@@ -110,7 +122,10 @@ rm -f "$VALUES"
 ```
 
 For an `https://` chart repository use `--repo <repository> n8n` instead of the
-`oci://` reference. If `n8n_extra_helm_values` is set, write
+`oci://` reference (replace the chart argument above with `n8n --repo <repository>`).
+The module-owned `n8n_config_maps` and `n8n_service_account` outputs assume the
+module's names in the rendered values; the input validation rejects overlays
+that change those managed references. If `n8n_extra_helm_values` is set, write
 `terraform output -json n8n_helm_values | jq -r '.[1]'` to a second file and
 pass it as a second `--values`, after the first.
 
@@ -130,9 +145,9 @@ Postgres and the queue are ready by the time you install.
 | Example | `examples/infrastructure-only` | None; `examples/homelab` with the flag set is the same shape |
 
 The AWS module skips every Kubernetes object because its Terraform runs where
-it cannot reach the cluster API. Here the cluster API is always reachable, and
-the backing services *are* Kubernetes objects, so the cut falls between the
-platform the application needs and the application itself.
+it cannot reach the cluster API. On this module's default, module-managed path,
+the cluster API is reachable and the backing services are Kubernetes objects,
+so the cut falls between the platform the application needs and the application itself.
 
 ## Destroying
 

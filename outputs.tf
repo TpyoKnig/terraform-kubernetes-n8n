@@ -102,7 +102,7 @@ output "backing_services" {
 # themselves. Populated in both modes.
 
 output "n8n_helm_values" {
-  description = "The Helm values the module passes to its own n8n release, one YAML document per list element, to be applied in order (later elements override earlier ones): the module's values, then n8n_extra_helm_values when set. Meant for infrastructure-only mode (create_n8n_workload = false), where you install the chart: terraform output -json n8n_helm_values | jq -r '.[0]' | helm upgrade --install n8n CHART --version VERSION -n NAMESPACE --values - (and the same for .[1] as a further --values file, if present, via a file you write with mktemp), where CHART is the n8n_chart_repository output followed by /n8n, VERSION is n8n_chart_version and NAMESPACE the namespace output. The release name must be n8n and the namespace the namespace output: Service, Secret and ConfigMap names in the values and in the other outputs assume both. The values carry only references to Secrets, never credentials, but n8n_extra_env literals and the rest of your inputs do appear, so the output is sensitive."
+  description = "The Helm values the module passes to its own n8n release, one YAML document per list element, applied in order (later elements override earlier ones): the module's values, then n8n_extra_helm_values when set. Meant for infrastructure-only mode (create_n8n_workload = false), where you install the chart. Use n8n_chart_repository, n8n_chart_version and namespace for chart coordinates. For oci:// repositories, use the repository URL followed by /n8n; for https:// repositories, use chart n8n with --repo set to the repository URL. Keep the release name n8n and the namespace output because Service, Secret and ConfigMap names assume both. Values contain Secret references, not credentials, but can expose n8n_extra_env literals and other inputs, so this output is sensitive."
   value       = local.n8n_helm_values
   sensitive   = true
 
@@ -127,7 +127,7 @@ output "n8n_chart_version" {
 }
 
 output "n8n_config_maps" {
-  description = "ConfigMaps the n8n release mounts or references, as a map of name to data: the task runner launcher config (when n8n_task_runners_enabled) and the binary data mode (when n8n_binary_data_mode = \"filesystem\"). The module creates them itself on the default path. With create_n8n_workload = false it creates none, and you must create each in the namespace output before installing the chart, with exactly this data: for example terraform output -json n8n_config_maps | jq -c 'to_entries[]' and one kubectl create configmap per entry. Empty when neither is in use."
+  description = "ConfigMaps the n8n release mounts or references, as a map of name to data: the task runner launcher config (when n8n_task_runners_enabled) and the binary data mode (when n8n_binary_data_mode = \"filesystem\"). With create_n8n_workload = false, create each entry in the namespace output before installing the chart; an empty map means none. The output reflects module-managed names and data; conflicting n8n_extra_helm_values overrides of those references are rejected."
   value = merge(
     var.n8n_task_runners_enabled ? { "${local.cnpg_release_name}-task-runners" = local.task_runners_config_data } : {},
     var.n8n_binary_data_mode == "filesystem" ? { (local.n8n_binary_data_config_map_name) = local.n8n_binary_data_config_data } : {},
