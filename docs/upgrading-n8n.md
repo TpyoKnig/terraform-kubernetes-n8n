@@ -63,7 +63,7 @@ already at the unindexed `kubernetes_namespace.n8n` needs no `state mv`.
 | Variable | Controls | Default |
 | --- | --- | --- |
 | `n8n_chart_version` | The [n8n Helm chart](https://github.com/n8n-io/n8n-hosting/tree/main/charts/n8n) version, which determines the chart's templates, defaults, and which values it accepts. Must be `2.x`: the module sends chart 2.0's values schema. | `"2.0.0"`, pinned |
-| `n8n_image_tag` | The n8n application image tag actually running inside the pods. Must be an n8n `3.x` version while the chart is `2.x`, or null. | `"3.4.1"`, pinned |
+| `n8n_image_tag` | The n8n application image tag actually running inside the pods. Must be an n8n `3.x` version while the chart is `2.x`, or null. | `"3.7.6"`, pinned |
 | `n8n_task_runner_image_tag` | Task runner image tag; keep aligned with the underlying n8n version when using a custom application tag. | `null`, meaning the application image tag |
 
 Bumping the image tag alone gets you a new n8n version without changing the chart's templates or value schema. Bumping the chart version can also change what values the chart accepts, so treat it as the larger-blast-radius change of the two.

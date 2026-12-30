@@ -19,7 +19,7 @@ from 2.31.6 and present in 2.34.6, for example.
 Nothing warns you about this. Set a variable the running build does not read
 and n8n starts normally, the feature simply never appears, and the version is
 not named anywhere in the logs as the reason. The module's default
-`n8n_image_tag` (3.4.1) is well above that floor; the exposure is a caller who
+`n8n_image_tag` (3.7.6) is well above that floor; the exposure is a caller who
 pins an older tag, or sets `n8n_image_tag = null`, which hands the choice to
 the pinned chart's own appVersion. Pin it to a known version either way, so
 which build you are on is a decision instead of a property of the chart bump.

@@ -350,7 +350,7 @@ run "worker_pdb_can_be_disabled_independently" {
 # assert; where a reservation or a gate depends on an input, both directions are
 # run, so a gate that is always on, never on, or tied to the wrong input fails
 # somewhere in this file.
-run "the_chart_and_image_pins_are_the_chart_2_0_pair" {
+run "the_chart_and_n8n_image_versions_are_pinned_independently" {
   command = plan
 
   assert {
@@ -358,12 +358,11 @@ run "the_chart_and_image_pins_are_the_chart_2_0_pair" {
     error_message = "n8n_chart_version must default to 2.0.0, the first stable release of chart 2."
   }
 
-  # 3.4.1 is chart 2.0.0's own appVersion. The module still names it, so a chart
-  # bump cannot move the running n8n version with no plan and no operator in
-  # the loop.
+  # Chart 2.0.0's appVersion is 3.4.1, but the module pins n8n independently
+  # so a chart bump cannot move the running application silently.
   assert {
-    condition     = var.n8n_image_tag == "3.4.1"
-    error_message = "n8n_image_tag must default to 3.4.1, the appVersion of chart 2.0.0."
+    condition     = var.n8n_image_tag == "3.7.6"
+    error_message = "n8n_image_tag must default to the pinned n8n release 3.7.6."
   }
 
   assert {
@@ -372,7 +371,7 @@ run "the_chart_and_image_pins_are_the_chart_2_0_pair" {
   }
 
   assert {
-    condition     = local.k8s_values_image.image.tag == "3.4.1"
+    condition     = local.k8s_values_image.image.tag == "3.7.6"
     error_message = "image.tag must carry the pinned n8n version into the chart."
   }
 
