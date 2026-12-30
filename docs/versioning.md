@@ -160,6 +160,9 @@ credentials and no cluster:
 - The CI toolchain (`hashicorp/terraform`, `terraform-linters/tflint` and
   `terraform-docs/terraform-docs` via GitHub releases; `checkov` via PyPI,
   since it is pinned as a pip version rather than a GitHub release tag).
+  GitHub release lookups send the workflow's per-run `GH_TOKEN` (or
+  `GITHUB_TOKEN`) to `api.github.com` only, and only when set, so
+  unauthenticated rate limits do not fail them.
 - The n8n Helm chart, against its own `oci://ghcr.io/n8n-io/n8n-helm-chart`
   registry's anonymous tag list via a short-lived unauthenticated token and
   the Docker Distribution `tags/list` API. `ghcr.io` does expose a public,
