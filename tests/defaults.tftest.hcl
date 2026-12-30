@@ -2528,6 +2528,41 @@ run "a_dotted_secret_name_is_still_accepted" {
   }
 }
 
+run "a_secret_name_with_an_overlong_label_is_rejected" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [
+      {
+        name        = "SOME_KEY"
+        secret_name = join("", [for i in range(64) : "a"])
+        secret_key  = "key"
+      },
+    ]
+  }
+
+  expect_failures = [var.n8n_extra_env_from_secret]
+}
+
+run "a_secret_name_with_a_63_character_label_is_accepted" {
+  command = plan
+
+  variables {
+    n8n_extra_env_from_secret = [
+      {
+        name        = "SOME_KEY"
+        secret_name = join("", [for i in range(63) : "a"])
+        secret_key  = "key"
+      },
+    ]
+  }
+
+  assert {
+    condition     = nonsensitive(contains(keys(local.n8n_env_shared), "SOME_KEY"))
+    error_message = "A 63-character secret_name label must be accepted and reach env.shared."
+  }
+}
+
 run "a_module_managed_env_name_is_rejected_in_the_secret_backed_input_too" {
   command = plan
 
@@ -5136,6 +5171,31 @@ run "image_pull_secrets_hand_the_service_account_to_the_module" {
   }
 }
 
+run "n8n_image_pull_secrets_rejects_an_overlong_label" {
+  command = plan
+
+  variables {
+    # 64 characters: one past the per-label limit, far under the 253 total.
+    n8n_image_pull_secrets = [join("", [for i in range(64) : "a"])]
+  }
+
+  expect_failures = [var.n8n_image_pull_secrets]
+}
+
+run "n8n_image_pull_secrets_accepts_a_63_character_label" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = [join("", [for i in range(63) : "a"])]
+    n8n_image_repository   = "registry.internal.example.com/n8n"
+  }
+
+  assert {
+    condition     = local.k8s_values_final.serviceAccount.create == false
+    error_message = "A 63-character label is valid and must hand the service account to the module."
+  }
+}
+
 # ── The single main pod's rollout strategy ────────────────────────────────────
 # The chart ships `strategy: {}` behind a `with`, so it renders nothing and the
 # Deployment takes Kubernetes' default: RollingUpdate at maxSurge 25%, which
@@ -6801,6 +6861,33 @@ run "credentials_overwrite_rejects_a_bad_secret_name" {
   expect_failures = [var.n8n_credentials_overwrite_secret_ref]
 }
 
+run "credentials_overwrite_rejects_an_overlong_secret_name_label" {
+  command = plan
+
+  variables {
+    n8n_credentials_overwrite_secret_ref = {
+      name = join("", [for i in range(64) : "a"])
+    }
+  }
+
+  expect_failures = [var.n8n_credentials_overwrite_secret_ref]
+}
+
+run "credentials_overwrite_accepts_a_63_character_secret_name_label" {
+  command = plan
+
+  variables {
+    n8n_credentials_overwrite_secret_ref = {
+      name = join("", [for i in range(63) : "a"])
+    }
+  }
+
+  assert {
+    condition     = length(var.n8n_credentials_overwrite_secret_ref.name) == 63
+    error_message = "A secret name label of exactly 63 characters must be accepted."
+  }
+}
+
 run "credentials_overwrite_rejects_a_bad_key" {
   command = plan
 
@@ -6914,6 +7001,25 @@ run "dns_config_renders_ndots" {
   }
 }
 
+# A valueless option is valid in the pod spec (edns0, single-request-reopen).
+# The ndots validation once chained || and &&, which Terraform 1.11 (the floor)
+# evaluates eagerly, so `tonumber(null)` failed the plan. Ported from
+# n8n-io/terraform-aws-n8n#179; run on the floor binary as well.
+run "dns_config_accepts_a_valueless_option_beside_ndots" {
+  command = plan
+
+  variables {
+    n8n_dns_config = {
+      options = [{ name = "ndots", value = "1" }, { name = "edns0" }]
+    }
+  }
+
+  assert {
+    condition     = local.k8s_values_dns.dnsConfig.options[0].name == "ndots" && local.k8s_values_dns.dnsConfig.options[1].name == "edns0"
+    error_message = "A valueless option beside ndots must be accepted and reach the chart's dnsConfig.options."
+  }
+}
+
 run "dns_config_renders_nameservers_and_searches" {
   command = plan
 
@@ -6932,6 +7038,33 @@ run "dns_config_renders_nameservers_and_searches" {
   assert {
     condition     = tolist(local.k8s_values_dns.dnsConfig.searches) == tolist(["svc.cluster.local"])
     error_message = "n8n_dns_config.searches must reach the chart's dnsConfig.searches."
+  }
+}
+
+run "dns_config_rejects_an_overlong_search_label" {
+  command = plan
+
+  variables {
+    n8n_dns_config = {
+      searches = ["${join("", [for i in range(64) : "a"])}.example"]
+    }
+  }
+
+  expect_failures = [var.n8n_dns_config]
+}
+
+run "dns_config_accepts_a_63_character_search_label" {
+  command = plan
+
+  variables {
+    n8n_dns_config = {
+      searches = ["${join("", [for i in range(63) : "a"])}.example"]
+    }
+  }
+
+  assert {
+    condition     = length(split(".", local.k8s_values_dns.dnsConfig.searches[0])[0]) == 63
+    error_message = "A search label of exactly 63 characters must be accepted and reach dnsConfig.searches."
   }
 }
 
@@ -9386,6 +9519,31 @@ run "otlp_headers_secret_ref_rejects_a_secret_name_over_253_characters" {
   }
 
   expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_rejects_an_overlong_secret_name_label" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = join("", [for i in range(64) : "a"]) }
+  }
+
+  expect_failures = [var.n8n_otel_exporter_otlp_headers_secret_ref]
+}
+
+run "otlp_headers_secret_ref_accepts_a_63_character_secret_name_label" {
+  command = plan
+
+  variables {
+    n8n_otel_enabled                          = true
+    n8n_otel_exporter_otlp_headers_secret_ref = { name = join("", [for i in range(63) : "a"]) }
+  }
+
+  assert {
+    condition     = nonsensitive(lookup(local.n8n_env_shared, "N8N_OTEL_EXPORTER_OTLP_HEADERS", null) == { secretKeyRef = { name = var.n8n_otel_exporter_otlp_headers_secret_ref.name, key = "headers" } })
+    error_message = "A 63-character per-label Secret-name limit imposed by the module must be accepted and rendered."
+  }
 }
 
 run "otlp_headers_secret_ref_accepts_a_dotted_secret_name" {
