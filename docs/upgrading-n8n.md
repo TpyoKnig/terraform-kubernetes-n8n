@@ -725,8 +725,9 @@ that window (a crash, an eviction, a node drain) can stay in
 Terraform-owned core Secret keys (see "Secret contract change") and a completed
 Helm rollback restores the chart-owned objects, so that window closes either
 way. The `CreateContainerConfigError` case follows from the two charts'
-templates; it has not been observed. The window itself has: see "Verified live"
-below. Avoid node drains and node updates until the release reports `deployed`.
+templates; it has not been observed. The window itself has: see
+"Historical live verification" below. Avoid node drains and node updates until
+the release reports `deployed`.
 
 ### Historical live verification (n8n 3.4.1)
 
