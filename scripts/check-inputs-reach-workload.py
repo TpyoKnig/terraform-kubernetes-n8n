@@ -12,7 +12,7 @@
 #      variable of that name actually emitted anywhere in the root?
 #
 # Pass 1 cannot see a misrendered name: an input can be read, converted and
-# rendered into config.extraEnv under the wrong key while n8n reads a
+# rendered into the env.shared map under the wrong key while n8n reads a
 # different one, and the input is live by every measure pass 1 has while
 # reaching nothing. Pass 2 is the mechanical diff that catches that: the
 # description is right and the rendering is wrong, and comparing them costs
@@ -108,15 +108,20 @@ if ack_rendered:
 # chart value's own dotted path reads better leading the sentence (e.g.
 # n8n_queue_worker_lock_duration: "Maps to the chart's redis.worker.lockDuration
 # value (QUEUE_WORKER_LOCK_DURATION on the pods)"). Those inputs render into a
-# nested chart value key, not a literal config.extraEnv name=value entry; the
-# env var in the parenthetical is the chart's own template translating that
-# key, not something this module's code ever writes as `name = "..."`, so
-# EMITTED below has nothing to find for them even when the claim is read
-# correctly. Checking those needs the chart's own templates
-# (tests/scripts/check-n8n-chart.sh, `helm template`), not a grep over this
-# repo's root .tf files.
+# nested chart value key, not a `NAME = value` entry in an env map; the env var
+# in the parenthetical is the chart's own template translating that key, not
+# something this module's code ever writes as a map key, so MAP_KEY below has
+# nothing to find for them even when the claim is read correctly. Checking
+# those needs the chart's own templates (tests/scripts/check-n8n-chart.sh,
+# `helm template`), not a grep over this repo's root .tf files.
 CLAIM = re.compile(r"Maps to (?:the )?`?([A-Z][A-Z0-9_]{3,})`?")
-EMITTED = re.compile(r'name\s*=\s*"([A-Z][A-Z0-9_]{3,})"')
+
+# Chart 2.0 takes the environment as flat maps (env.shared, env.worker,
+# env.taskRunner), so a variable is emitted as a map key, `NAME = expr`, on a
+# line of its own or inline in `{ NAME = expr }`. Chart 1.x took lists of
+# `{ name = "NAME", value = ... }` objects, which nothing in the root writes
+# any more.
+MAP_KEY = re.compile(r'(?:^|[{,])[ \t]*([A-Z][A-Z0-9_]{3,})[ \t]*=(?!=)', re.M)
 
 variables_text = io.open("variables.tf", encoding="utf-8").read()
 blocks = re.split(r'^(?=variable ")', variables_text, flags=re.M)
@@ -135,23 +140,24 @@ for block in blocks:
 root_text = {f: io.open(f, encoding="utf-8").read() for f in ROOT}
 emitted = set()
 for t in root_text.values():
-    emitted |= set(EMITTED.findall(t))
+    emitted |= {m.group(1) for m in MAP_KEY.finditer(t)}
 
 # Not just "is this env var emitted anywhere in the root": an input whose
 # claimed env var happens to be emitted by a wholly different input's own
 # rendering would otherwise pass despite rendering nothing (or the wrong
-# name) itself. Scoped to the same `{ name = ..., value = ... }` entry as one
-# of the claiming variable's own var.<name> references: entries in this repo
-# sit one per line or one per small multi-line block, so a neighbouring
-# entry's `name = "..."` must not satisfy a different input's claim.
+# name) itself. Scoped to the statement that assigns the name: one of the
+# claiming variable's own var.<name> references has to sit in that
+# `NAME = expr`, which runs to the end of its line or, inline in a one-line
+# map, to the next comma or closing bracket, so a neighbouring key's
+# expression cannot satisfy a different input's claim.
 #
-# One shape still needs a step beyond the entry itself: a handful of entries
-# (e.g. N8N_REINSTALL_MISSING_PACKAGES) render a fixed literal value and are
-# gated entirely from outside, as `var.x ? [ { name = ..., value = "true" } ]
-# : []`; the var never appears inside the entry's own braces. For those the
-# tie to the claiming input is the one-line `var.<name> ? [` guard that opens
-# the list the entry lives in, checked on that single source line so it
-# cannot pick up an unrelated guard a line or more away.
+# One shape needs a step beyond the statement: a key that renders a fixed
+# literal and is gated entirely from outside, as `var.x ? { NAME = "true" } :
+# {}` (e.g. N8N_REINSTALL_MISSING_PACKAGES); the var never appears in the
+# statement. For those the tie to the claiming input is the one-line
+# `var.<name> ? {` guard that opens the map the key lives in, checked on that
+# single source line so it cannot pick up an unrelated guard a line or more
+# away.
 
 
 def container_spans(text):
@@ -170,34 +176,52 @@ def container_spans(text):
 root_spans = {f: container_spans(t) for f, t in root_text.items()}
 
 
-def enclosing_span(spans, start, end, min_size=0):
-    """Smallest span in spans, at least min_size long, containing [start, end)."""
+def enclosing_span(spans, start, end):
+    """Smallest span in spans containing [start, end)."""
     best = None
     for s, e in spans:
-        if s <= start and end <= e and (e - s) >= min_size and (best is None or (e - s) < (best[1] - best[0])):
+        if s <= start and end <= e and (best is None or (e - s) < (best[1] - best[0])):
             best = (s, e)
     return best
 
 
-def guards_with_its_own_variable(text, list_start, var_name):
-    line_start = text.rfind("\n", 0, list_start) + 1
-    line = text[line_start:list_start]
+def statement_end(text, start):
+    """Where the expression that begins at start ends: the first newline or
+    comma outside any bracket, or the bracket that closes the map the key sits
+    in. ponytail: a comma inside a bare string literal ends it early; none of
+    the emitting statements has one, and a quote-aware scan can follow if one
+    does."""
+    depth = 0
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and ch in ",\n":
+            return i
+    return len(text)
+
+
+def guards_with_its_own_variable(text, container_start, var_name):
+    line_start = text.rfind("\n", 0, container_start) + 1
+    line = text[line_start:container_start]
     return re.search(r'\bvar\.' + re.escape(var_name) + r'\b\s*\?\s*$', line) is not None
 
 
 def rendered_by_its_own_variable(var_name, env_name):
     pattern = re.compile(r'\bvar\.' + re.escape(var_name) + r'\b')
-    name_pattern = re.compile(r'name\s*=\s*"' + re.escape(env_name) + r'"')
     for f, t in root_text.items():
         spans = root_spans[f]
-        for nm in name_pattern.finditer(t):
-            entry = enclosing_span(spans, nm.start(), nm.end())
-            if not entry:
+        for key in MAP_KEY.finditer(t):
+            if key.group(1) != env_name:
                 continue
-            if pattern.search(t[entry[0]:entry[1]]):
+            if pattern.search(t[key.end():statement_end(t, key.end())]):
                 return True
-            parent = enclosing_span(spans, entry[0], entry[1], min_size=entry[1] - entry[0] + 1)
-            if parent and guards_with_its_own_variable(t, parent[0], var_name):
+            container = enclosing_span(spans, key.start(), key.end())
+            if container and guards_with_its_own_variable(t, container[0], var_name):
                 return True
     return False
 

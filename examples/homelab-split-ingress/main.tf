@@ -21,13 +21,14 @@ module "n8n" {
   # single-host Ingress pair.
   create_ingress = false
 
-  # What n8n hands out as the address to POST to. Without it, n8n builds webhook
-  # URLs from N8N_HOST, which is the editor hostname here: every generated URL
-  # would point at a name that serves the editor and refuses webhooks. Nothing
+  # What n8n hands out as the address to POST to (N8N_WEBHOOK_URL). Without it
+  # the module advertises the editor hostname here: every generated URL would
+  # point at a name that serves the editor and refuses webhooks. Nothing
   # errors: the URLs are simply wrong, and only the external caller finds out.
   n8n_webhook_url = "https://${var.webhook_host}"
 
-  # N8N_HOST, and the hostname n8n treats as canonical for the editor.
+  # The hostname n8n treats as canonical for the editor (N8N_EDITOR_BASE_URL,
+  # so also the OAuth2 callback address).
   # Production webhooks are advertised on var.webhook_host instead, via
   # n8n_webhook_url above. k8s_ingress_host is deliberately not set: every
   # consumer of it is gated on create_ingress, and the one that is not, the

@@ -48,21 +48,58 @@ locals {
 # output description, and README.md.
 
 # ── Task runner auth token ─────────────────────────────────────────────────────
-# The module generates none, and there used to be a random_password here that
-# said otherwise. Its comment described it as the shared secret between the
-# task broker and the runner sidecars; it was referenced by nothing, reached no
-# chart value, and sat in state being read by no one.
+# The shared secret between the n8n task broker (in the worker's n8n container)
+# and the runner sidecar: the broker refuses a runner that cannot present it.
+# Chart 1.x minted one into a Secret of its own and looked the existing Secret
+# up on every upgrade, which is why this module used to generate nothing. Chart
+# 2.0 never generates it (taskRunners.authToken.value is gone, and
+# secretRefs.env.N8N_RUNNERS_AUTH_TOKEN only feeds a Secret the chart renders
+# while secretRefs.existingSecret is unset), and an n8n 3.x worker with task
+# runners on and no token refuses to start, so the module owns the credential
+# now.
 #
-# The chart owns this credential and owns it correctly. secret-task-runners.yaml
-# mints a token when taskRunners.authToken.existingSecret is unset, and looks
-# the existing Secret up first so a helm upgrade preserves the value rather than
-# rotating it. Taking it over would mean a module-managed Secret plus the
-# existingSecret wiring, to replace something that already works.
+# Its own Secret rather than a key in kubernetes_secret.n8n: with
+# secretRefs.existingSecret set, which this module always does, the chart would
+# read the token from that Secret, and that Secret may be the caller's own
+# (n8n_encryption_key_secret_ref), which the module neither creates nor edits.
+# taskRunners.authToken.existingSecret points the chart at this one instead
+# (k8s_values_task_runners).
 #
-# There is also no skew to protect against, which is the usual argument for
-# pinning a shared secret from outside: the broker and the runner it
-# authenticates are containers in the same pod, so they read the same Secret at
-# the same start and cannot disagree.
+# The value is generated once and kept in state like every other credential the
+# module generates; random_password does not rotate it on later applies. There
+# is no skew to protect against, which is the usual argument for pinning a
+# shared secret from outside: the broker and the runner it authenticates are
+# containers in the same pod, so they read the same Secret at the same start and
+# cannot disagree. Only while task runners are enabled: with them off the chart
+# starts no sidecar and asks for no token.
+
+resource "random_password" "task_runner_token" {
+  count = var.n8n_task_runners_enabled ? 1 : 0
+
+  length  = 32
+  special = false
+}
+
+locals {
+  # A literal, not the resource's attribute, so local.k8s_values_final stays
+  # evaluable without state (tests/scripts/check-n8n-chart.sh renders it through
+  # the pinned chart with `terraform console`). helm_release.n8n orders itself
+  # after the Secret through its depends_on instead.
+  n8n_task_runner_token_secret_name = "n8n-task-runner-token"
+}
+
+resource "kubernetes_secret_v1" "n8n_task_runner_token" {
+  count = var.n8n_task_runners_enabled ? 1 : 0
+
+  metadata {
+    name      = local.n8n_task_runner_token_secret_name
+    namespace = local.namespace_name
+  }
+
+  data = {
+    N8N_RUNNERS_AUTH_TOKEN = random_password.task_runner_token[0].result
+  }
+}
 
 locals {
   # Per-credential key defaults when a *_secret_ref input's optional `key` is
@@ -137,21 +174,18 @@ locals {
 }
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
-# Three Secrets: core n8n config, the database password, and the Redis AUTH
-# token. Each credential reaches the chart through a Secret reference rather
-# than as a literal value, because a literal is written into the rendered Helm
-# release values, which Helm then stores in its own release Secret in the
-# cluster (sha256-addressed, retained per revision) on top of Terraform state.
-# The task runner auth token is not among them: the module neither generates
-# nor passes it, and the chart mints it into a Secret of its own (see the
-# section above).
+# Four Secrets: core n8n config (the encryption key), the database password, the
+# Redis AUTH token, and the task runner token (above). Each credential reaches
+# the chart through a Secret reference rather than as a literal value, because a
+# literal is written into the rendered Helm release values, which Helm then
+# stores in its own release Secret in the cluster (sha256-addressed, retained
+# per revision) on top of Terraform state.
 
 resource "kubernetes_secret" "n8n" {
   # Gated to zero only when n8n_encryption_key_secret_ref replaces this Secret
-  # entirely: the chart's secretRefs.existingSecret names one Secret for all
-  # four of N8N_ENCRYPTION_KEY, N8N_HOST, N8N_PORT and N8N_PROTOCOL, so there
-  # is no way to keep this Secret around for the other three and still point
-  # the encryption key at a caller-supplied one.
+  # entirely: the chart's secretRefs.existingSecret names one Secret, so there
+  # is no way to keep this one around for anything else and still point the
+  # encryption key at a caller-supplied one.
   count = var.n8n_encryption_key_secret_ref == null ? 1 : 0
 
   metadata {
@@ -159,21 +193,25 @@ resource "kubernetes_secret" "n8n" {
     namespace = local.namespace_name
   }
 
-  # Exactly the four keys the chart's coreSecretsEnv helper reads from this
-  # Secret. A WEBHOOK_URL key sat here for a long time and was never read by
-  # anything: on a single host the chart wires that variable from its own
-  # ConfigMap (webhook.url / the first ingress host), and on a split ingress
-  # this module injects local.k8s_webhook_url through config.extraEnv instead
-  # (see k8s_split_ingress_urls in locals.tf). Either way the value the pods
-  # run never came from this Secret. Worse than dead, the key disagreed with
-  # the real one whenever k8s_ingress_host was set, so anyone inspecting the
-  # Secret was reading a wrong answer. Removed; the chart never referenced it,
-  # so nothing about the pods changes.
-  # Three of these four are not secret. N8N_HOST, N8N_PORT and N8N_PROTOCOL are
-  # public facts about where n8n answers, and they are in a Secret because the
-  # chart's coreSecretsEnv helper reads all four from one place: secretRefs
-  # names a Secret, not a Secret and a ConfigMap. Splitting them out is not
-  # available without giving up that helper.
+  # The one key chart 2.0 reads from this Secret (secretRefs.existingSecret,
+  # n8n.secretEnv in the chart's templates/_env.tpl): N8N_ENCRYPTION_KEY.
+  # Chart 1.x read three more from it, N8N_HOST, N8N_PORT and N8N_PROTOCOL.
+  # None of those three is secret: they are public facts about where n8n
+  # answers, and sat in a Secret only because chart 1.x's coreSecretsEnv helper
+  # read all four from one place. A WEBHOOK_URL key sat here for a long time
+  # too and was never read by anything, so it was removed.
+  #
+  # The three stay, with the values this module has always written, for one
+  # purpose: rolling back. A chart 1.x pod reads all four as required
+  # secretKeyRefs, and a Helm rollback does not restore a Terraform-owned
+  # Secret, so without them any chart 1.x pod that starts after this module
+  # moved to chart 2.0 (a scale-up, an eviction, or the automatic rollback
+  # n8n_helm_atomic = true asks for) stays in CreateContainerConfigError. Remove
+  # them once rolling back to a chart 1.x release is no longer supported; see
+  # docs/upgrading-n8n.md. Chart 2.0 never reads them. They cover this
+  # Terraform-owned Secret only: chart 1.x pods also read keys from chart-owned
+  # objects that chart 2.0 drops (the ConfigMap n8n and the Secret
+  # n8n-task-runners), which a completed Helm rollback restores.
   #
   # Worth knowing when reasoning about blast radius, because it cuts the
   # reassuring way: anyone who can read this Secret gets the encryption key, so
@@ -260,6 +298,31 @@ resource "kubernetes_secret" "n8n_ca_bundle" {
 
 }
 
+# ── Filesystem binary data mode ───────────────────────────────────────────────
+# Exists only with n8n_binary_data_mode = "filesystem". Chart 2.0 refuses to
+# take N8N_DEFAULT_BINARY_DATA_MODE = filesystem as a literal in queue mode (it
+# cannot tell that the pods share a disk), so the value lives here and reaches
+# every n8n pod as a configMapKeyRef in env.shared (local.n8n_env_shared). This
+# module has already checked what the chart cannot: n8n_binary_data_mode's
+# validation demands a writable mount covering n8n_binary_data_path.
+
+locals {
+  n8n_binary_data_config_map_name = "n8n-binary-data"
+}
+
+resource "kubernetes_config_map_v1" "n8n_binary_data" {
+  count = var.n8n_binary_data_mode == "filesystem" ? 1 : 0
+
+  metadata {
+    name      = local.n8n_binary_data_config_map_name
+    namespace = local.namespace_name
+  }
+
+  data = {
+    N8N_DEFAULT_BINARY_DATA_MODE = "filesystem"
+  }
+}
+
 # ── Service account ───────────────────────────────────────────────────────────
 # Only created when var.n8n_image_pull_secrets is non-empty. Otherwise the chart
 # creates the account and this resource does not exist; see the note on
@@ -281,6 +344,11 @@ resource "kubernetes_service_account_v1" "n8n" {
     namespace = local.namespace_name
   }
 
+  # The chart sets automountServiceAccountToken on the pod spec itself (chart
+  # 2.0 defaults it to false: n8n never calls the Kubernetes API), which wins
+  # over this field for every pod the chart renders. It is kept true for pods
+  # the chart does not render, and so as not to change what an account that
+  # already carries these pull secrets did.
   automount_service_account_token = true
 
   dynamic "image_pull_secret" {
@@ -297,9 +365,34 @@ resource "kubernetes_service_account_v1" "n8n" {
 # The n8n chart, rendered against the backing services selected by
 # postgres_backend / redis_backend. The values tree is assembled in locals.tf
 # (local.k8s_values_final) and wired to kubernetes_secret.n8n /
-# kubernetes_secret.n8n_db / kubernetes_secret.n8n_redis.
+# kubernetes_secret.n8n_db / kubernetes_secret.n8n_redis /
+# kubernetes_secret_v1.n8n_task_runner_token.
 # n8n_extra_helm_values is the escape hatch for chart knobs not exposed as
 # typed inputs.
+
+locals {
+  # The n8n version the pinned image reads as, for the precondition on
+  # helm_release.n8n. n8n_image_tag when it starts with a full
+  # MAJOR.MINOR.PATCH version ("3.4.1", "3.4.1-mypackages"): that version
+  # decides. Otherwise, for a custom image (n8n_image_repository set) with task
+  # runners enabled, n8n_task_runner_image_tag, since that is where docs tell
+  # callers to put the underlying n8n version. It is never read for a null
+  # n8n_image_tag (it only tags the sidecar and says nothing about the chart's
+  # default app image), nor with task runners disabled, where the input is
+  # documented as ignored. null when no version can be read.
+  #
+  # The numeric patch is required, for both tags: a custom tag such as
+  # "3.4.mypackages" carries no full version and must not count as proof of
+  # 3.4.0.
+  n8n_version_regex = "^v?([0-9]+)\\.([0-9]+)\\.[0-9]+"
+  n8n_image_version_core = var.n8n_image_tag == null ? null : try(
+    regex(local.n8n_version_regex, var.n8n_image_tag),
+    var.n8n_image_repository != null && var.n8n_task_runners_enabled && var.n8n_task_runner_image_tag != null
+    ? try(regex(local.n8n_version_regex, var.n8n_task_runner_image_tag), null)
+    : null
+  )
+  n8n_image_needs_n8n_3_error = local.n8n_image_version_core == null ? "" : "The pinned n8n image reads as version ${local.n8n_image_version_core[0]}.${local.n8n_image_version_core[1]} (from n8n_image_tag, or from n8n_task_runner_image_tag for a custom image whose tag carries no version), but n8n chart 2.x needs n8n 3.x: it configures task runners the way n8n 3.x expects, and an n8n 2.x main stops at startup with a missing runner token. Set n8n_image_tag to an n8n 3.x version, or leave it null to use the chart's own version. Upgrading from n8n 2.x is one-way: n8n 3.0 changes the database on its first start, so back up the database and the encryption key first; see docs/upgrading-n8n.md."
+}
 
 resource "helm_release" "n8n" {
   name = "n8n"
@@ -327,13 +420,46 @@ resource "helm_release" "n8n" {
   wait          = true
   wait_for_jobs = true
 
-  # Without these, an
-  # install that exceeds the timeout leaves the release in the cluster while
-  # Terraform records no state for it, so every subsequent apply fails with
-  # "cannot re-use a name that is still in use" and needs a manual helm
-  # uninstall to recover.
-  atomic          = true
-  cleanup_on_fail = true
+  # Off by default (n8n_helm_atomic). A Helm rollback restores the Kubernetes
+  # objects but never the database, so rolling back automatically after a newer
+  # n8n has migrated it can leave the older n8n on a schema it cannot run on:
+  # n8n 3.0's first start is one such one-way migration, and the chart's own
+  # upgrade guide rolls back by hand, after a database restore. With atomic off
+  # a failed upgrade fails the apply and leaves the release as it is, to fix
+  # forward or roll back by hand (docs/upgrading-n8n.md).
+  #
+  # What off costs: an install that fails (a timeout, a pod that never becomes
+  # Ready) is not saved to state on hashicorp/helm 3.3.0
+  # (hashicorp/terraform-provider-helm#1886), so the next apply fails with
+  # "cannot re-use a name that is still in use" and needs a manual
+  # `helm uninstall` to recover (docs/troubleshooting.md). That lands on a
+  # first install, which has no migrated database to protect on the in-cluster
+  # path, so n8n_helm_atomic = true is safe there.
+  atomic = var.n8n_helm_atomic
+  # Always off. Helm runs it before any rollback and it deletes every object the
+  # failed revision created, including the ConfigMaps and Secrets the updated
+  # Deployments already reference. With atomic on, the rollback removes those
+  # objects anyway, so it adds nothing.
+  cleanup_on_fail = false
+
+  lifecycle {
+    # Chart 2.x needs n8n 3.x. Chart 2.0.0 sets N8N_RUNNERS_MODE=external on
+    # main, gives main no runner token, and no longer sets
+    # OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS, which is the n8n 3.x setup. An n8n
+    # 2.x main then starts a task runner anyway and stops with
+    # MissingAuthTokenError, so the release never becomes ready.
+    # n8n_chart_version requires chart major 2 or higher, and the rule is
+    # scoped to major 2 (local.n8n_chart_version_parts): a later major sets its
+    # own n8n floor, which this module cannot know. Only a readable version is
+    # checked (local.n8n_image_version_core: n8n_image_tag, or the runner tag
+    # only for a custom image whose own tag carries no version); a null
+    # n8n_image_tag is never checked, because the chart's own n8n 3.x
+    # appVersion applies, and a tag with no version cannot be judged.
+    precondition {
+      condition     = local.n8n_image_version_core == null ? true : (tonumber(local.n8n_chart_version_parts[0]) == 2 ? tonumber(local.n8n_image_version_core[0]) >= 3 : true)
+      error_message = local.n8n_image_needs_n8n_3_error
+    }
+  }
 
   depends_on = [
     kubernetes_namespace_v1.n8n,
@@ -341,6 +467,16 @@ resource "helm_release" "n8n" {
     kubernetes_secret.n8n_db,
     kubernetes_secret.n8n_redis,
     kubernetes_secret.n8n_ca_bundle, # empty list unless n8n_extra_ca_pem is set
+    # The chart reads the runner token from this Secret by name
+    # (taskRunners.authToken.existingSecret), a literal in the values rather
+    # than an attribute reference, so only this edge orders the two.
+    kubernetes_secret_v1.n8n_task_runner_token, # empty list while task runners are off
+    # Only in filesystem binary data mode. The chart carries the mode as a
+    # configMapKeyRef into this ConfigMap, a name in a value rather than an
+    # attribute reference, so nothing orders the two but this edge; without it
+    # the pods can start before the ConfigMap exists and sit in
+    # CreateContainerConfigError.
+    kubernetes_config_map_v1.n8n_binary_data,
     # The ordering the two-name scheme in locals.tf depends on, and which was
     # described there while nothing enforced it. On the apply that first sets
     # n8n_image_pull_secrets, the release switches serviceAccount.create to
@@ -378,12 +514,12 @@ resource "helm_release" "n8n" {
 }
 
 # ── Pod disruption budgets ────────────────────────────────────────────────────
-# The chart (1.21.0, the default) renders a budget for main only, and only
+# The chart (2.0.0, the default) renders a budget for main only, and only
 # when main runs more than one replica (n8n-io/n8n-hosting#228), which this
 # module never does (see "Main pod availability" above). The webhook
 # processor and the default worker get theirs here instead, selecting the
 # labels the chart puts on those Deployments' pods (checked by hand against
-# `helm template` of chart 1.21.0; tests/scripts/check-n8n-chart.sh does not
+# `helm template` of chart 2.0.0; tests/scripts/check-n8n-chart.sh does not
 # assert these selectors).
 #
 # maxUnavailable = 1, not minAvailable: minAvailable = 1 on a one-replica
@@ -546,6 +682,7 @@ check "otel_tuning_requires_master_switch" {
     condition = var.n8n_otel_enabled ? true : (
       var.n8n_otel_exporter_otlp_endpoint == null &&
       var.n8n_otel_exporter_otlp_headers == null &&
+      var.n8n_otel_exporter_otlp_headers_secret_ref == null &&
       var.n8n_otel_exporter_service_name == null &&
       var.n8n_otel_traces_sample_rate == null &&
       var.n8n_otel_traces_include_node_spans == null &&

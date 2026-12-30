@@ -22,6 +22,7 @@
 # Usage: tests/scripts/test-check-webhook-routes.sh
 # Requires: bash, awk, grep, sed.
 
+# shellcheck disable=SC2030,SC2031 # the self-check below runs in a subshell on purpose, so its FAILURES increment stays out of the real count
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

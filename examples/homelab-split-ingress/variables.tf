@@ -22,7 +22,7 @@ variable "namespace" {
 }
 
 variable "editor_host" {
-  description = "Hostname serving the editor UI, the REST API and test webhooks. This is n8n's canonical hostname (N8N_HOST). Put your authentication policy in front of this name, Cloudflare Access, an OIDC proxy, an IP allowlist, none of which breaks webhook delivery, because production webhooks are advertised on webhook_host instead."
+  description = "Hostname serving the editor UI, the REST API and test webhooks. This is n8n's canonical hostname: the module sends it as the chart's editor.url (N8N_EDITOR_BASE_URL), which n8n builds OAuth redirect URIs from. Put your authentication policy in front of this name, Cloudflare Access, an OIDC proxy, an IP allowlist, none of which breaks webhook delivery, because production webhooks are advertised on webhook_host instead."
   type        = string
   default     = "n8n.example.com"
 
