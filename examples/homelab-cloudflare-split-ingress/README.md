@@ -115,7 +115,7 @@ cp terraform.tfvars.example terraform.tfvars
 export CLOUDFLARE_API_TOKEN=...    # preferred over putting it in tfvars
 
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 Then check the split actually routes, which a successful apply does not tell you:

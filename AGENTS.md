@@ -138,9 +138,9 @@ guidelines](https://developer.hashicorp.com/terraform/docs/partnerships).
 
 Concretely, in this repo:
 
-### 1. Static analysis (TFLint + Checkov)
+### 1. Static analysis (TFLint + Checkov + markdownlint)
 
-`.github/workflows/terraform-tests.yml` runs both on every PR and push to `main`:
+`.github/workflows/terraform-tests.yml` runs all three on every PR and push to `main`:
 
 - **`terraform fmt -check -recursive`** - canonical formatting.
 - **`terraform validate`** against the module root, both submodules
@@ -162,7 +162,8 @@ Concretely, in this repo:
   version, because results are not comparable across versions. Findings hard-fail the
   build: every one is either fixed or annotated at its resource with an inline
   `checkov:skip=<ID>:<reason>`, and `.checkov.yaml` suppresses no check
-  repo-wide. The current baseline is **16 passed, 0 failed, 0 skipped**, with no
+  repo-wide. The current baseline is **16 passed, 0 failed, 0 skipped** in
+  pass 1 and 12 passed in pass 2 (the opt-in pass), with no
   `checkov:skip` anywhere: so any annotation you add is the first, and a drop
   in the passed count means checks stopped applying, not that the module got
   safer. Scope is the Terraform framework only, and `.checkov.yaml` explains
@@ -170,6 +171,49 @@ Concretely, in this repo:
   rendered manifests this gate never produces. **When you add new resources, do
   not regress curated findings; prefer fixing them over adding suppressions, and
   when a suppression is genuinely right, say why at the resource.**
+- **`markdownlint`** against `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and
+  `docs/*.md` (never `CHANGELOG.md`; see `Taskfile.yml`'s `markdown` task and
+  `.markdownlint.jsonc`), at the version pinned in `MARKDOWNLINT_VERSION`.
+  There is no exemption for the terraform-docs generated `README.md` block:
+  write `variables.tf` and `outputs.tf` descriptions so they render clean.
+  Placeholder tokens go in backticks (`` `<cluster>-app` ``, or a raw `<tag>`
+  trips MD033) and URLs are either backticked or written as autolinks
+  (`<https://example.com>`, a bare one trips MD034).
+
+**Known gap: checkov evaluates a count-gated resource differently from an
+always-on one.** checkov resolves `count` from variable defaults and answers
+every check on a count-0 resource with `UNKNOWN`, which it omits from the
+report; a count expression it cannot resolve is evaluated as one unindexed
+instance instead. So for a toggle-gated resource, a green default scan says
+nothing reliable about the code path the toggle turns on. Measured on checkov
+3.4.7: with defaults, `kubernetes_service_v1.n8n_main_metrics_lan` is reported
+without an index, and only with `metrics_lan_expose.enabled = true` does it
+resolve to `...n8n_main_metrics_lan[0]`.
+
+`tests/scripts/check-checkov.sh` therefore runs **two passes**: the
+configuration as written (module and every example), then the module root
+alone (`--skip-path examples`) with `--var-file tests/checkov/opt-in.tfvars`,
+which turns the default-off toggles on. The examples are left out of pass 2
+because each calls this module as `module.n8n` with its own arguments, and a
+scan that includes them reports the module's resources only through those
+calls, so the var-file never reaches the root's variables. Pass 2 also fails
+if it did not reach each address in the script's `OPT_IN_RESOURCES`, so a
+rename or a toggle that stops resolving cannot shrink coverage unnoticed.
+The CA bundle is reported without an index when enabled, but as `[0]` when
+its toggle is omitted. The ServiceAccount is unindexed both with and without
+its toggle, so its presence cannot prove that opt-in path was evaluated and
+it is not included in `OPT_IN_RESOURCES`.
+**When you add an opt-in `kubernetes_*` resource that checkov has a check
+for, add its toggle to the tfvars and its address to that list**, then curate
+what the pass reports exactly as for always-on code: fixed, or annotated at
+the resource. The tfvars header lists every count gate in the module root and
+why each is or is not in it.
+
+The script also strips every `TF_VAR_*` from checkov's environment. Upstream
+measured an exported `TF_VAR_*` making checkov 3.3.20 ignore `--var-file`
+(pass 2 then silently matches pass 1); that does not reproduce on 3.4.7, but
+the strip is kept so a different pin cannot reintroduce it. Invoking checkov
+directly? Unset them first.
 
 ### 2. Unit + integration tests via `terraform test`
 
@@ -598,9 +642,9 @@ the pinned versions this lock file resolves to.
 
 1. Put it in the existing `.tf` file matching its concern (e.g. anything CloudNativePG →
    `postgres_cnpg.tf`). Create a new file only for a genuinely new concern.
-3. Reference it from the relevant output, if it's user-facing.
-4. Add a plan-time assertion if the resource encodes a non-obvious default.
-5. Run `tflint` and `checkov` locally before pushing - CI will run them
+2. Reference it from the relevant output, if it's user-facing.
+3. Add a plan-time assertion if the resource encodes a non-obvious default.
+4. Run `tflint` and `checkov` locally before pushing - CI will run them
    anyway, but failing fast saves a round trip.
 
 ### What *not* to do

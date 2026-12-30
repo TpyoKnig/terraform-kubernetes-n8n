@@ -153,7 +153,7 @@ And one reading rule: **if the median does not move under load, you are not look
 cp terraform.tfvars.example terraform.tfvars
 # edit ui_host, cluster_issuer, storage_class
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 Prerequisites are [`homelab`](../homelab/)'s, unchanged. The CloudNativePG operator already had to be installed for the base example; the `Pooler` needs nothing beyond it.
