@@ -7,6 +7,8 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.6.0], The chart 2.0 and n8n 3 round
+
 This release syncs the module with `n8n-io/terraform-aws-n8n` `main`
 (upstream `7e91a42..7d80f77`, 70 commits, each triaged). Its headline is the
 n8n Helm chart 2.0 upgrade (n8n-io/terraform-aws-n8n#206), now paired with this
@@ -125,15 +127,30 @@ before you apply. The changes that need a decision or an action:
   `env.worker` while `n8n_binary_data_mode = "filesystem"`; and, under the
   same conditions, an overlay that nulls `serviceAccount`, `taskRunners`,
   `env`, `env.shared` or `env.worker` or replaces it with a non-map. `image`
-  must stay a map in every case, and `image.tag` stays rejected. Move the
-  setting to the typed input, or drop it from the overlay.
+  must stay a map in every case. `image.tag`, `taskRunners.enabled` and
+  `queueMode.enabled` are rejected in every case too: use `n8n_image_tag` and
+  `n8n_task_runners_enabled` (queue mode is always on). Move the setting to
+  the typed input, or drop it from the overlay.
+- **Other values that used to pass and now fail `terraform plan`:**
+  - `N8N_AVAILABLE_BINARY_DATA_MODES` and `WEBHOOK_URL` in `n8n_extra_env` or
+    `n8n_extra_env_from_secret`. n8n ignores both; remove the entry, and set
+    `n8n_webhook_url` in place of `WEBHOOK_URL`.
+  - A dot-separated label longer than 63 characters in an
+    `n8n_dns_config.searches` entry, or in the Secret names of
+    `n8n_image_pull_secrets`, `n8n_credentials_overwrite_secret_ref` and
+    `n8n_extra_env_from_secret`.
+  - A bare `n8n_image_repository` name of 248 to 255 characters, which Docker
+    could never pull.
 
 Verified live on Talos: an apply from 0.5.1 (chart `1.21.0`, n8n `2.49.6`) with
 a workflow and a credential in place planned `2 to add, 2 to change, 0 to
 destroy`, migrated the database to n8n `3.4.1`, left the workflow and the
 credential working, and left the next plan empty. The editor was unavailable
-for about 50 seconds while main restarted; webhooks kept answering. See
-"Historical live verification" in the upgrade guide.
+for about 50 seconds while main restarted; webhooks kept answering. The same
+upgrade was repeated with this release's `3.7.6` default: same plan, database
+migrated to n8n `3.7.6`, workflow and credential still working, empty next
+plan, editor unavailable for about 30 seconds. See "Live verification" in the
+upgrade guide.
 
 ### Added
 
@@ -2772,7 +2789,8 @@ and DNS as caller prerequisites.
 - `docs/operations.md`, `docs/troubleshooting.md`, `docs/post-deployment.md`,
   `docs/upgrading-n8n.md`.
 
-[Unreleased]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/compare/0.5.1...HEAD
+[Unreleased]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/compare/0.6.0...HEAD
+[0.6.0]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/releases/tag/0.6.0
 [0.5.1]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/releases/tag/0.5.1
 [0.5.0]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/releases/tag/0.5.0
 [0.4.1]: https://github.com/TpyoKnig/terraform-kubernetes-n8n/releases/tag/0.4.1
