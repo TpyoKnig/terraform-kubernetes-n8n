@@ -8,6 +8,9 @@ ask for one, the worker `ScaledObject` when you attest KEDA, the
 task-runner `ConfigMap` when task runners are enabled
 (`n8n_task_runners_enabled`, the default), and two optional `LoadBalancer`
 Services. It does not, and cannot, run the platform underneath that workload.
+With `create_n8n_workload = false` the module stops after the namespace, the
+backing services and the Secrets n8n reads, and you own installing and running
+n8n itself ([`docs/infrastructure-only.md`](./infrastructure-only.md)).
 This page collects the ownership boundaries that are otherwise scattered
 across `AGENTS.md`'s "ownership boundary" section, the README's
 [What this module does and does not own](../README.md#what-this-module-does-and-does-not-own)

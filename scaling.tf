@@ -324,7 +324,7 @@ check "webhook_resources_sized_for_reinstall_missing_packages" {
 # HPA does not get it fighting this one over the same Deployment, which is the
 # dual-ownership the KEDA branch is otherwise careful to avoid.
 resource "kubernetes_horizontal_pod_autoscaler_v2" "n8n_webhook_processor" {
-  count = var.k8s_keda_installed && var.n8n_webhook_hpa_enabled ? 1 : 0
+  count = var.create_n8n_workload && var.k8s_keda_installed && var.n8n_webhook_hpa_enabled ? 1 : 0
 
   metadata {
     name      = "${local.n8n_webhook_service_name}-supplementary"
