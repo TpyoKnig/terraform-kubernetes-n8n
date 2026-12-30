@@ -2,7 +2,7 @@
 # check-n8n-chart.sh: render this module's own values tree through the
 # pinned n8n Helm chart, offline.
 #
-# terraform test (tests/defaults.tftest.hcl) runs against the mocked
+# terraform test (tests/*.tftest.hcl) runs against the mocked
 # providers, so it can pin the SHAPE of local.k8s_values_final at plan time,
 # but it never calls Helm: helm_release.values is unknown under plan-time
 # mocks (AGENTS.md), so nothing in the mocked suite can say whether the real

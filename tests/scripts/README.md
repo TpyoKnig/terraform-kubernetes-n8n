@@ -27,7 +27,7 @@ task chart-check
 # or: terraform init -backend=false && tests/scripts/check-n8n-chart.sh
 ```
 
-`tests/defaults.tftest.hcl` runs against the mocked providers, so it can pin the *shape* of `local.k8s_values_final` at plan time, but `helm_release.values` is unknown under plan-time mocks (AGENTS.md) and the mocked suite never calls Helm. This script does: it reads this module's real chart pin and values tree via `terraform console` against an empty throwaway state, pulls that exact chart version, and runs `helm template` against it to check things only a real render can answer.
+`tests/*.tftest.hcl` runs against the mocked providers, so it can pin the *shape* of `local.k8s_values_final` at plan time, but `helm_release.values` is unknown under plan-time mocks (AGENTS.md) and the mocked suite never calls Helm. This script does: it reads this module's real chart pin and values tree via `terraform console` against an empty throwaway state, pulls that exact chart version, and runs `helm template` against it to check things only a real render can answer.
 
 Chart 2.0 delivers most n8n environment values through ConfigMaps loaded with `envFrom`. Secret-backed values and exceptional ConfigMap references, including filesystem binary mode, remain in each container's `env` list. The script decodes every manifest of a scenario into one JSON array and checks both ConfigMaps and container env lists. It renders two dozen scenarios, for example:
 

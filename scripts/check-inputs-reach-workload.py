@@ -20,7 +20,7 @@
 #
 # What pass 2 still cannot see: a name that is emitted correctly but into a
 # values key the chart ignores on a given path. That needs the chart's own
-# templates, which is what tests/defaults.tftest.hcl and `helm template` cover.
+# templates, which is what tests/*.tftest.hcl and `helm template` cover.
 import io, re, os, glob, sys
 
 ROOT = [f for f in glob.glob("*.tf") if f != "variables.tf"]
