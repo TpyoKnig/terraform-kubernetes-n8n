@@ -740,10 +740,33 @@ Terraform-owned core Secret keys (see "Secret contract change") and a completed
 Helm rollback restores the chart-owned objects, so that window closes either
 way. The `CreateContainerConfigError` case follows from the two charts'
 templates; it has not been observed. The window itself has: see
-"Historical live verification" below. Avoid node drains and node updates until
+"Live verification" below. Avoid node drains and node updates until
 the release reports `deployed`.
 
-### Historical live verification (n8n 3.4.1)
+### Live verification
+
+#### n8n 3.7.6 (module 0.6.0)
+
+Applied on the Talos lab (`examples/homelab`, in-cluster CNPG and Valkey, KEDA
+installed) from module 0.5.1 (chart 1.21.0, n8n 2.49.6) to module 0.6.0 (chart
+2.0.0, n8n 3.7.6):
+
+- n8n's Migration Report for v3, read on 2.49.6 before the apply, listed no
+  blocking item.
+- The plan was `2 to add, 2 to change, 0 to destroy`, nothing replaced, the
+  same as the 3.4.1 run below. The apply took 46 seconds.
+- n8n logged `Recorded version change: 2.49.6 -> 3.7.6`. A workflow and an HTTP
+  Header Auth credential created on n8n 2.49.6 still ran afterwards, and the
+  credential decrypted on a worker: the header it sent matched the value stored
+  before the upgrade.
+- The editor answered 503 for about 30 seconds. Of 49 requests to a webhook
+  polled once a second, 48 returned 200 and one exceeded the client's 5-second
+  timeout during the roll; no execution was recorded as failed.
+- Every n8n pod rolled once and no container restarted afterwards (restart
+  counts stayed at 0), `tests/scripts/smoke-test.sh` passed 36 of 36, and the
+  next `terraform plan` was empty.
+
+#### n8n 3.4.1 (historical)
 
 Applied on the Talos lab (`examples/homelab`, in-cluster CNPG and Valkey, KEDA
 installed, `hashicorp/helm` 3.3.0) from module 0.5.1 (chart 1.21.0, n8n 2.49.6)
