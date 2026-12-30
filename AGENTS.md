@@ -349,8 +349,8 @@ Keep all ten declarations (root, both submodules, all seven examples) and
 both CI version pins (`TF_VERSION`, `TF_FLOOR_VERSION`) in step when bumping.
 A floor CI does not exercise on a real Terraform binary is a claim nobody is
 checking, which is also why `test-floor` runs the full `terraform test`
-suite rather than only `validate`: that is where the short-circuit gap
-actually surfaces.
+suite rather than only `validate`: that is where the Terraform 1.12 provider
+process leak that forced the floor bump occurs.
 
 **Recommended pattern** when end-to-end wiring cannot be tested under mocks:
 

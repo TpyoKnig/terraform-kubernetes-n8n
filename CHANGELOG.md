@@ -29,7 +29,7 @@ default `n8n_image_tag`, n8n `2.49.6` -> `3.4.1`. Read
 before you apply. The changes that need a decision or an action:
 
 - **BREAKING: Terraform 1.13 or newer is required**
-  (n8n-io/terraform-aws-n8n#183, #189). Every `required_version` (root,
+  (n8n-io/terraform-aws-n8n#183, n8n-io/terraform-aws-n8n#189). Every `required_version` (root,
   both submodules and all examples) moves from `>= 1.11` to `>= 1.13`, so
   `terraform init` on 1.11 or 1.12 fails with an unsupported Terraform Core
   version error. Upgrade the CLI locally and in automation, and widen any

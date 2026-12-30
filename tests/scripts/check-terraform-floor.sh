@@ -25,10 +25,10 @@
 #
 # This module's submodules do not legitimately diverge from the root floor
 # (unlike some siblings' submodules): every versions.tf in this repo,
-# `modules/*` included, declares the same `>= 1.13`, because override_during
-# (the feature that set the floor) is used by the root suite and the two
-# submodule suites alike. So one expected value covers every directory; a
-# divergent submodule floor is a bug this script should catch, not a shape to
+# `modules/*` included, declares the same `>= 1.13`: `override_during` set
+# the former `>= 1.11` floor, while 1.13 prevents Terraform 1.12 test runs
+# from leaking provider processes. One expected value covers every directory;
+# a divergent submodule floor is a bug this script should catch, not a shape to
 # special-case.
 #
 # Requires: bash, grep, sed. No terraform, no cluster.
