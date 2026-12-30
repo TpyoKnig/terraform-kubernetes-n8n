@@ -301,7 +301,7 @@ locals {
   } : {}
 
   # The env.shared entry for CREDENTIALS_OVERWRITE_DATA_FILE, extracted like the
-  # volume/mount pair above so tests/defaults.tftest.hcl can assert the rendered
+  # volume/mount pair above so tests/*.tftest.hcl can assert the rendered
   # entry directly.
   n8n_credentials_overwrite_env = var.n8n_credentials_overwrite_secret_ref == null ? {} : {
     CREDENTIALS_OVERWRITE_DATA_FILE = "/etc/n8n/credentials-overwrite/${var.n8n_credentials_overwrite_secret_ref.key}"
@@ -1257,7 +1257,7 @@ locals {
   # case this module ever supports more than one main. There is no longer a
   # production reader of whether n8n_extra_helm_values also sets pdb.enabled
   # (the check that read it was removed above), so that detection is no
-  # longer a named local; tests/defaults.tftest.hcl inlines the same
+  # longer a named local; tests/*.tftest.hcl inlines the same
   # try(yamldecode(...)) expression directly where it still wants to assert
   # the overlay is visible.
 
@@ -1468,7 +1468,7 @@ locals {
   # Whether the values tree asks the chart to enable the PDB, by either route:
   # the typed input, or the n8n_extra_helm_values overlay. The chart itself no
   # longer acts on this for a single main pool (see the comment above), but
-  # tests/defaults.tftest.hcl still asserts both routes reach
+  # tests/*.tftest.hcl still asserts both routes reach
   # local.k8s_values_final honestly (the_extra_values_overlay_can_also_ask_for_the_pdb
   # and an_unrelated_extra_values_overlay_leaves_the_pdb_detection_quiet).
 
@@ -1695,7 +1695,7 @@ locals {
   # n8n_otel_exporter_otlp_headers_secret_ref).
   #
   # Built with merge() in locals, not inline in the values tree, so
-  # tests/defaults.tftest.hcl can assert the maps directly: helm_release.values
+  # tests/*.tftest.hcl can assert the maps directly: helm_release.values
   # is unknown at plan time under the mock providers (AGENTS.md).
   #
   # merge() resolves a duplicate key last-wins, which is what Kubernetes' own

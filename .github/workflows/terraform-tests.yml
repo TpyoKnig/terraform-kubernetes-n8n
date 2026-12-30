@@ -294,6 +294,19 @@ jobs:
         working-directory: modules/tls-letsencrypt
         run: terraform-docs --output-check .
 
+  # The root suite is split into shards that run as parallel jobs in test,
+  # test-floor and test-opentofu (see tests/scripts/test-shards.sh). A root
+  # test file no shard lists would pass all three jobs without ever running,
+  # so this job fails on one, and on a workflow that drops or invents a shard.
+  test-shards:
+    name: root test files are all in a shard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: check every tests/*.tftest.hcl is in a shard
+        run: tests/scripts/test-shards.sh check
+
   validate:
     name: terraform validate (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -324,13 +337,18 @@ jobs:
         run: terraform validate -no-color
 
   test:
-    name: terraform test (${{ matrix.target }})
+    name: terraform test (${{ matrix.target }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     needs: validate
     strategy:
       fail-fast: false
       matrix:
-        target: [".", "examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        target: ["examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        include:
+          - { target: ".", shard: workload }
+          - { target: ".", shard: data-and-scaling }
+          - { target: ".", shard: pods-and-pooler }
+          - { target: ".", shard: chart-and-env }
     steps:
       - uses: actions/checkout@v7
 
@@ -354,9 +372,18 @@ jobs:
         # tests/opentofu-gaps/ holds runs that a known OpenTofu gap can't
         # execute (see test-opentofu's comment below); real Terraform has
         # no such gap, so this still runs them, as part of the suite.
+        # A root shard runs only its own files (tests/scripts/test-shards.sh
+        # is the one shard-to-file map) and the first shard also carries the
+        # gaps directory; the other targets have no shard and run everything.
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          terraform test -verbose
-          if [ -d tests/opentofu-gaps ]; then
+          shards="$GITHUB_WORKSPACE/tests/scripts/test-shards.sh"
+          filters=""
+          [ -z "$SHARD" ] || filters="$("$shards" filters "$SHARD")"
+          # shellcheck disable=SC2086
+          terraform test $filters -verbose
+          if [ -d tests/opentofu-gaps ] && { [ -z "$SHARD" ] || "$shards" gaps "$SHARD"; }; then
             terraform test -test-directory=tests/opentofu-gaps -verbose
           fi
 
@@ -367,15 +394,23 @@ jobs:
   # with `test`'s own list just above (and with `validate`/`tflint`'s,
   # `test-opentofu`'s below, and with Taskfile.yml's EXAMPLES/SUBMODULES
   # vars): a root missing from one list passes its floor (or OpenTofu) job
-  # without ever running there.
+  # without ever running there. The root itself is the `include:` entries,
+  # one per shard, in all three test jobs (the root is "." in validate and
+  # tflint); tests/scripts/test-shards.sh check fails if they drift from the
+  # shard map.
   test-floor:
-    name: terraform test on floor (${{ matrix.target }})
+    name: terraform test on floor (${{ matrix.target }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     needs: validate
     strategy:
       fail-fast: false
       matrix:
-        target: [".", "examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        target: ["examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        include:
+          - { target: ".", shard: workload }
+          - { target: ".", shard: data-and-scaling }
+          - { target: ".", shard: pods-and-pooler }
+          - { target: ".", shard: chart-and-env }
     steps:
       - uses: actions/checkout@v7
 
@@ -403,9 +438,18 @@ jobs:
         # tests/opentofu-gaps/ holds runs that a known OpenTofu gap can't
         # execute (see test-opentofu's comment below); real Terraform has
         # no such gap, so this still runs them, as part of the suite.
+        # A root shard runs only its own files (tests/scripts/test-shards.sh
+        # is the one shard-to-file map) and the first shard also carries the
+        # gaps directory; the other targets have no shard and run everything.
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          terraform test -verbose
-          if [ -d tests/opentofu-gaps ]; then
+          shards="$GITHUB_WORKSPACE/tests/scripts/test-shards.sh"
+          filters=""
+          [ -z "$SHARD" ] || filters="$("$shards" filters "$SHARD")"
+          # shellcheck disable=SC2086
+          terraform test $filters -verbose
+          if [ -d tests/opentofu-gaps ] && { [ -z "$SHARD" ] || "$shards" gaps "$SHARD"; }; then
             terraform test -test-directory=tests/opentofu-gaps -verbose
           fi
 
@@ -417,13 +461,18 @@ jobs:
   # `test`'s own list above (see that job's comment for the full list of
   # places this has to match).
   test-opentofu:
-    name: tofu test (${{ matrix.target }})
+    name: tofu test (${{ matrix.target }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     needs: validate
     strategy:
       fail-fast: false
       matrix:
-        target: [".", "examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        target: ["examples/homelab", "examples/homelab-pgbouncer", "examples/homelab-cloudflare", "examples/homelab-godaddy", "examples/homelab-split-ingress", "examples/homelab-cloudflare-split-ingress", "examples/homelab-ai-assistant", "modules/cluster-capacity", "modules/tls-letsencrypt"]
+        include:
+          - { target: ".", shard: workload }
+          - { target: ".", shard: data-and-scaling }
+          - { target: ".", shard: pods-and-pooler }
+          - { target: ".", shard: chart-and-env }
     steps:
       - uses: actions/checkout@v7
 
@@ -444,7 +493,13 @@ jobs:
 
       - name: tofu test
         working-directory: ${{ matrix.target }}
-        run: tofu test -verbose
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          filters=""
+          [ -z "$SHARD" ] || filters="$("$GITHUB_WORKSPACE/tests/scripts/test-shards.sh" filters "$SHARD")"
+          # shellcheck disable=SC2086
+          tofu test $filters -verbose
 
       # Two targets also carry a tests/opentofu-gaps/ directory: known
       # OpenTofu testing-framework gaps rather than defects in this
@@ -508,7 +563,12 @@ jobs:
         if: matrix.target == '.' || matrix.target == 'modules/cluster-capacity'
         working-directory: ${{ matrix.target }}
         continue-on-error: true
-        run: tofu test -test-directory=tests/opentofu-gaps -verbose
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ -z "$SHARD" ] || "$GITHUB_WORKSPACE/tests/scripts/test-shards.sh" gaps "$SHARD"; then
+            tofu test -test-directory=tests/opentofu-gaps -verbose
+          fi
 
   tflint:
     name: tflint (${{ matrix.target }})

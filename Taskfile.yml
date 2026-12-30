@@ -91,6 +91,14 @@ tasks:
             terraform test -test-directory=tests/opentofu-gaps -verbose
           fi
 
+  test-shards:
+    desc: >-
+      Check every root tests/*.tftest.hcl is in exactly one CI shard and the
+      workflow runs every shard (the test-shards CI job). No terraform, no
+      network.
+    cmds:
+      - ./tests/scripts/test-shards.sh check
+
   lint:
     desc: tflint for the module root, every example and both submodules.
     deps: [init]
@@ -341,6 +349,7 @@ tasks:
       - task: fmt
       - task: validate
       - task: test
+      - task: test-shards
       - task: chart-check
       - task: lint
       - task: banners

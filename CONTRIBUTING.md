@@ -106,7 +106,7 @@ Multi-AZ option`). Use the imperative mood ("add", not "added" or
   regeneration (`terraform-docs markdown table --output-file README.md
   --output-mode inject .`), CI checks that the README is in sync.
 - If you add a non-trivial new resource or behavior, add a plan-time
-  assertion in `tests/defaults.tftest.hcl` (or the relevant example's
+  assertion in `tests/*.tftest.hcl` (or the relevant example's
   test suite).
 - All CI checks must be green before merge.
 

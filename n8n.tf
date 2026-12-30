@@ -841,7 +841,7 @@ check "lan_expose_ip_is_allocator_specific" {
     # specific address and gave the allocator no way to read the request.
     #
     # The rendering is deliberately untouched. Both objects merge `ip` and
-    # `annotations` in a fixed order that tests/defaults.tftest.hcl pins on
+    # `annotations` in a fixed order that tests/*.tftest.hcl pins on
     # purpose, and changing which key wins would move deployments that are
     # working today.
     #
