@@ -8,12 +8,13 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 This release syncs the module with `n8n-io/terraform-aws-n8n` `main`
-(upstream `7e91a42..7d80f77`, 70 commits, each triaged). Its headline is the n8n Helm chart
-2.0 upgrade, now paired with this module's 3.7.6 default image (chart
-appVersion 3.4.1), and the opt-in atomic release and n8n-owned task timeout
-that came with it (#224): a one-way upgrade, so read **Breaking** first.
-Alongside it come worker scale-to-zero and KEDA pause (#145, #149, #185, #188), a configurable
-task-runner image repository (#168), plan-time guards for deprecated and
+(upstream `7e91a42..7d80f77`, 70 commits, each triaged). Its headline is the
+n8n Helm chart 2.0 upgrade (n8n-io/terraform-aws-n8n#206), now paired with this
+module's 3.7.6 default image (chart appVersion 3.4.1), and the opt-in atomic
+release and n8n-owned task timeout that came with it (#224): a one-way upgrade,
+so read **Breaking** first. Alongside it come worker scale-to-zero and KEDA
+pause (#145, #149, #185, #188), a configurable task-runner image repository
+(#168), plan-time guards for deprecated and
 chart-owned environment names (#148, #160), 63-character DNS label bounds
 (#127), and the CI and test tooling upstream added (a markdownlint gate #128,
 a second checkov pass #130 and #199, a Helm values render job #222, drift
