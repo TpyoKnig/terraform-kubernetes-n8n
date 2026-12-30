@@ -120,7 +120,7 @@ a workflow and a credential in place planned `2 to add, 2 to change, 0 to
 destroy`, migrated the database to n8n `3.4.1`, left the workflow and the
 credential working, and left the next plan empty. The editor was unavailable
 for about 50 seconds while main restarted; webhooks kept answering. See
-"Verified live" in the upgrade guide.
+"Historical live verification" in the upgrade guide.
 
 ### Added
 
