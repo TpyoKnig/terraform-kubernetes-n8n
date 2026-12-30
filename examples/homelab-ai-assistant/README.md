@@ -135,7 +135,7 @@ cp terraform.tfvars.example terraform.tfvars
 # if you named them anything other than the defaults above.
 
 terraform init
-terraform apply
+terraform apply -compact-warnings
 ```
 
 ## Verify

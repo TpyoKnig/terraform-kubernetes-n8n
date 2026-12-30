@@ -78,6 +78,12 @@ env:
   # single source of truth for both. Bumping it is a deliberate change: expect a
   # new release to report findings that need triaging in the same commit.
   CHECKOV_VERSION: "3.4.7"
+  # Tracks the version `brew install markdownlint-cli` installs, so
+  # contributors don't need a special install path: the same trap
+  # TERRAFORM_DOCS_VERSION and CHECKOV_VERSION call out: a CI pin that drifts
+  # from what contributors actually run produces spurious differences between
+  # "clean locally" and "clean in CI".
+  MARKDOWNLINT_VERSION: "0.50.1"
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   # Shared provider plugin cache across the validate/test/tflint matrices.
@@ -535,3 +541,29 @@ jobs:
       # checkov exits non-zero on any new finding, which fails the job.
       - name: checkov
         run: tests/scripts/check-checkov.sh
+
+  markdownlint:
+    name: markdownlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # This job only runs `npm install -g markdownlint-cli`, so bump the Node
+      # line freely whenever the active LTS moves on: no compatibility
+      # contract to preserve here.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: install markdownlint-cli
+        run: npm install --global "markdownlint-cli@${{ env.MARKDOWNLINT_VERSION }}"
+
+      # Same file set and config as `task markdown` (see Taskfile.yml):
+      # README.md, CONTRIBUTING.md, AGENTS.md, docs/*.md. Never CHANGELOG.md:
+      # every Keep a Changelog release heading in it trips false positives
+      # that aren't worth curating. Rules live in .markdownlint.jsonc. The
+      # terraform-docs generated README block is not exempted: descriptions in
+      # variables.tf/outputs.tf are written to render clean (placeholders in
+      # backticks, URLs as autolinks), see AGENTS.md "Static analysis".
+      - name: markdownlint
+        run: markdownlint README.md CONTRIBUTING.md AGENTS.md docs/*.md
