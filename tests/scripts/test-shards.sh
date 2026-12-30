@@ -23,9 +23,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 WORKFLOW=".github/workflows/terraform-tests.yml"
-# Jobs that carry the shard matrix: test, test-floor, test-opentofu.
-WORKFLOW_JOBS=3
-
 # "shard-name file file ...", one shard per line. The first shard also runs
 # tests/opentofu-gaps, so the gaps run once per job kind rather than per shard.
 SHARDS=(
@@ -49,7 +46,8 @@ case "${1:-}" in
     for entry in "${SHARDS[@]}"; do echo "${entry%% *}"; done
     ;;
   filters)
-    for f in $(files_of "${2:?shard name}"); do printf -- '-filter=%s ' "$f"; done
+    files="$(files_of "${2:?shard name}")"
+    for f in $files; do printf -- '-filter=%s ' "$f"; done
     echo
     ;;
   gaps)
@@ -71,11 +69,13 @@ case "${1:-}" in
       for g in ${entry#* }; do
         [[ -f "$g" ]] || { echo "$g is listed in a shard but does not exist" >&2; failures=$((failures + 1)); }
       done
-      n="$(grep -c -E "shard: ${entry%% *}([ ,}]|$)" "$WORKFLOW" || true)"
-      if [[ "$n" -ne "$WORKFLOW_JOBS" ]]; then
-        echo "$WORKFLOW lists shard ${entry%% *} $n time(s), expected $WORKFLOW_JOBS (test, test-floor, test-opentofu)" >&2
-        failures=$((failures + 1))
-      fi
+      for job in test test-floor test-opentofu; do
+        n="$(awk -v job="$job" '$0 == "  " job ":" { in_job = 1; next } in_job && /^  [[:alnum:]_-]+:/ { exit } in_job { print }' "$WORKFLOW" | grep -c -E "shard: ${entry%% *}([ ,}]|$)" || true)"
+        if [[ "$n" -ne 1 ]]; then
+          echo "$WORKFLOW job $job lists shard ${entry%% *} $n time(s), expected 1" >&2
+          failures=$((failures + 1))
+        fi
+      done
     done
     known="|"
     for entry in "${SHARDS[@]}"; do known="$known${entry%% *}|"; done

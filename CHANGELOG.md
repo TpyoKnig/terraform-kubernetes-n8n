@@ -410,7 +410,7 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   moved here because "use the typed input" was the wrong advice for them. The
   s3 half of upstream's change needs nothing: chart 2.0 has no `s3` block and
   the module sends none.
-- CI shards the root test suite. `tests/defaults.tftest.hcl` (609 runs, 35 to
+- CI shards the root test suite. `tests/defaults.tftest.hcl` (611 runs, 35 to
   60 minutes in one job, enough to hit the runner's 60-minute cap) is split by
   concern into `tests/workload.tftest.hcl`, `tests/data-and-scaling.tftest.hcl`,
   `tests/pods-and-pooler.tftest.hcl` and `tests/chart-and-env.tftest.hcl`, each
