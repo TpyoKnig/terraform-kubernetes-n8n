@@ -308,6 +308,10 @@ task-runner, or worker-concurrency change in any of them.
 
 ## Chart 1.21.0 to 2.0.0 (n8n 2.49.6 to 3.4.1)
 
+This section documents the original chart 2.0 upgrade. The live run below
+verified n8n 3.4.1, before the module's current 3.7.6 default; it is not
+verification of the 3.7.6 image.
+
 `n8n_chart_version` now defaults to `"2.0.0"` (was `"1.21.0"`) and
 `n8n_image_tag` to `"3.7.6"` (was `"2.49.6"`), independently of the chart's
 `appVersion` of `"3.4.1"`, both at the existing default `n8n_chart_repository`
@@ -724,11 +728,11 @@ way. The `CreateContainerConfigError` case follows from the two charts'
 templates; it has not been observed. The window itself has: see "Verified live"
 below. Avoid node drains and node updates until the release reports `deployed`.
 
-### Verified live
+### Historical live verification (n8n 3.4.1)
 
 Applied on the Talos lab (`examples/homelab`, in-cluster CNPG and Valkey, KEDA
 installed, `hashicorp/helm` 3.3.0) from module 0.5.1 (chart 1.21.0, n8n 2.49.6)
-to this release (chart 2.0.0, n8n 3.4.1):
+to chart 2.0.0 with n8n 3.4.1:
 
 - The plan was `2 to add, 2 to change, 0 to destroy`, nothing replaced: the n8n
   release in place (chart version, `atomic` and `cleanup_on_fail` to `false`,
