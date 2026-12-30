@@ -67,6 +67,9 @@ env:
   # release. test-opentofu below is the only job that reads this.
   TOFU_VERSION: "1.13.2"
   TFLINT_VERSION: "v0.66.0"
+  # Match the Helm v3.20.2 SDK in the locked hashicorp/helm v3.3.0 provider;
+  # chart-check uses the CLI, while helm_release renders through that SDK.
+  HELM_VERSION: "v3.20.2"
   # NOTE: the tflint job resolves its config with `git rev-parse --show-toplevel`
   # rather than an env var here. `${{ github.workspace }}` is empty on the
   # self-hosted runner this repo also builds on, TFLINT_CONFIG_FILE resolved to
@@ -143,11 +146,10 @@ jobs:
   # compares it with n8n's source at the version n8n_image_tag pins, but it
   # is not run here: it downloads three files from raw.githubusercontent.com,
   # and a flaky download would fail every PR for a reason unrelated to the
-  # PR's own content, the same reason check-n8n-chart.sh and
-  # check-helm-chart-coverage.sh (which need Helm's own registry pulls) are
-  # task-only rather than CI-gated in this module. This job runs only that
-  # script's own offline, no-network unit test, so a change to the parser
-  # itself is still caught on every pull request; re-run
+  # PR's own content, the same reason check-helm-chart-coverage.sh (which
+  # needs Helm's own registry pull) is task-only rather than CI-gated in this
+  # module. This job runs only that script's own offline, no-network unit test,
+  # so a change to the parser itself is still caught on every pull request; re-run
   # `task webhook-routes` by hand whenever n8n_image_tag moves (see
   # docs/versioning.md).
   webhook-routes:
@@ -173,6 +175,46 @@ jobs:
 
       - name: unit-test the drift script's version-constraint evaluator
         run: tests/scripts/test-version-drift-constraints.sh
+
+  # helm_release.values is unknown under plan mocks, so the plan-time suites
+  # never see what the module hands to Helm, and chart 2.0's strict values
+  # schema rejects any retired, misspelt or misplaced key at apply.
+  # tests/scripts/check-n8n-chart.sh evaluates the real local.k8s_values_final
+  # with `terraform console` and runs `helm template` on it against the chart
+  # n8n_chart_version pins, for the defaults and for the opt-in inputs that
+  # add or reshape keys, so a values-shape mismatch fails here instead of on a
+  # live apply. It pulls the chart from its OCI registry (one anonymous pull),
+  # so a registry outage fails the job; that is the price of rendering the
+  # real chart rather than a copy of it. No cluster, no credentials. HELM_VERSION
+  # is a single pin; azure/setup-helm downloads the build for the runner's own
+  # architecture.
+  helm-render:
+    name: Helm values render against the pinned chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: cache terraform providers
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-providers-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: tf-providers-
+
+      - name: terraform init
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR" && terraform init -backend=false
+
+      - name: render the module's Helm values through the pinned chart
+        run: tests/scripts/check-n8n-chart.sh
 
   docs:
     name: terraform-docs (README in sync)
