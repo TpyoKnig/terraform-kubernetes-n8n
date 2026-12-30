@@ -31,7 +31,7 @@ environment variable row below says which map carries it. The move from
 | --- | --- | --- | --- |
 | Chart version | `n8n_chart_version` | `2.0.0` | Yes, and it must be an exact SemVer version with chart major 2 or higher. The Helm provider resolves it literally, not as a constraint; chart `1.x` and `2.0.0-rc.N` are rejected at plan. |
 | Chart repository | `n8n_chart_repository` | `oci://ghcr.io/n8n-io/n8n-helm-chart` | Yes. Repoint it at a private mirror if the cluster has no egress to ghcr.io. |
-| n8n application version | `n8n_image_tag` | `"3.4.1"` | Yes. Bumping it is a module change with a CHANGELOG entry, on the same policy as the two rows above. Set it to null to hand the choice back to the chart, which ships with an empty tag that resolves to the chart's own appVersion (3.4.1 for 2.0.0; `appVersion: stable` before chart 1.12.0). A tag that reads as an n8n version below 3.0 fails the plan while the chart is `2.x`. |
+| n8n application version | `n8n_image_tag` | `"3.7.6"` | Yes. Bumping it is a module change with a CHANGELOG entry, on the same policy as the two rows above. Set it to null to hand the choice back to the chart, which ships with an empty tag that resolves to the chart's own appVersion (3.4.1 for 2.0.0; `appVersion: stable` before chart 1.12.0). A tag that reads as an n8n version below 3.0 fails the plan while the chart is `2.x`. |
 
 **Out of the box this module pins the chart and the application**, so the
 deployment is reproducible and an upgrade is a one-line diff your CI can raise,
@@ -40,7 +40,8 @@ the version it defaults to:
 
 ```hcl
 n8n_chart_version = "2.0.0"    # the chart
-n8n_image_tag     = "3.4.1"    # the application, and the module's default
+
+n8n_image_tag     = "3.7.6"    # the application, and the module's default
 ```
 
 Pin a different version whenever you want to move on your own schedule;
@@ -143,8 +144,8 @@ three inputs that work together:
 
 ```hcl
 n8n_image_repository       = "ghcr.io/you/n8n-with-nodes"
-n8n_image_tag              = "3.4.1-mynodes"
-n8n_task_runner_image_tag  = "3.4.1"            # the n8n version underneath
+n8n_image_tag              = "3.7.6-mynodes"
+n8n_task_runner_image_tag  = "3.7.6"            # the n8n version underneath
 n8n_custom_extensions_path = "/opt/n8n-nodes"    # where n8n scans, N8N_CUSTOM_EXTENSIONS
 ```
 
@@ -153,7 +154,7 @@ you find them in a CrashLoopBackOff. A custom repository with no explicit tag is
 rejected, because a custom repository almost never publishes one called
 `stable`. A custom image with task runners on and no runner tag is rejected,
 because the chart would otherwise resolve the runner tag from the application
-tag, and `n8nio/runners` has never published `3.4.1-mynodes`. A
+tag, and `n8nio/runners` has never published `3.7.6-mynodes`. A
 `n8n_custom_extensions_path` that no volume mount or custom image provides is
 rejected too.
 

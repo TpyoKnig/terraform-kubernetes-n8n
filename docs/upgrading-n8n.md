@@ -63,7 +63,7 @@ already at the unindexed `kubernetes_namespace.n8n` needs no `state mv`.
 | Variable | Controls | Default |
 | --- | --- | --- |
 | `n8n_chart_version` | The [n8n Helm chart](https://github.com/n8n-io/n8n-hosting/tree/main/charts/n8n) version, which determines the chart's templates, defaults, and which values it accepts. Must be chart major `2` or higher; later majors require manual compatibility verification because the module's values target chart 2.0 and its n8n-version guard covers only major 2. | `"2.0.0"`, pinned |
-| `n8n_image_tag` | The n8n application image tag actually running inside the pods. Readable versions must be n8n `3.x` while the chart is `2.x`; custom or unreadable tags are not checked by this guard and require manual version verification plus a matching runner tag. | `"3.4.1"`, pinned |
+| `n8n_image_tag` | The n8n application image tag actually running inside the pods. Readable versions must be n8n `3.x` while the chart is `2.x`; custom or unreadable tags are not checked by this guard and require manual version verification plus a matching runner tag. | `"3.7.6"`, pinned |
 | `n8n_task_runner_image_tag` | Task runner image tag; keep aligned with the underlying n8n version when using a custom application tag. | `null`, meaning the application image tag |
 
 Bumping the image tag alone gets you a new n8n version without changing the chart's templates or value schema. Bumping the chart version can also change what values the chart accepts, so treat it as the larger-blast-radius change of the two.
@@ -308,9 +308,13 @@ task-runner, or worker-concurrency change in any of them.
 
 ## Chart 1.21.0 to 2.0.0 (n8n 2.49.6 to 3.4.1)
 
+This section documents the original chart 2.0 upgrade. The live run below
+verified n8n 3.4.1, before the module's current 3.7.6 default; it is not
+verification of the 3.7.6 image.
+
 `n8n_chart_version` now defaults to `"2.0.0"` (was `"1.21.0"`) and
-`n8n_image_tag` to `"3.4.1"` (was `"2.49.6"`), the chart's appVersion, both at
-the existing default `n8n_chart_repository`
+`n8n_image_tag` to `"3.7.6"` (was `"2.49.6"`), independently of the chart's
+`appVersion` of `"3.4.1"`, both at the existing default `n8n_chart_repository`
 (`oci://ghcr.io/n8n-io/n8n-helm-chart`). **This upgrade moves n8n from 2.x to
 3.x, which is one-way**; read "Before you apply" below first. The module's Helm
 values now target chart 2.0's input schema
@@ -710,7 +714,7 @@ kubectl get configmap -n <namespace> n8n n8n-main n8n-worker n8n-webhook-process
 # When n8n_task_runners_enabled = true:
 kubectl get configmap -n <namespace> n8n-task-runner
 kubectl get secret -n <namespace> n8n-task-runner-token
-kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # expected n8n_image_tag
+kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # default 3.7.6; custom/null report resolved n8n version
 ```
 
 Then check that a Webhook node shows your public address rather than
@@ -735,14 +739,15 @@ that window (a crash, an eviction, a node drain) can stay in
 Terraform-owned core Secret keys (see "Secret contract change") and a completed
 Helm rollback restores the chart-owned objects, so that window closes either
 way. The `CreateContainerConfigError` case follows from the two charts'
-templates; it has not been observed. The window itself has: see "Verified live"
-below. Avoid node drains and node updates until the release reports `deployed`.
+templates; it has not been observed. The window itself has: see
+"Historical live verification" below. Avoid node drains and node updates until
+the release reports `deployed`.
 
-### Verified live
+### Historical live verification (n8n 3.4.1)
 
 Applied on the Talos lab (`examples/homelab`, in-cluster CNPG and Valkey, KEDA
 installed, `hashicorp/helm` 3.3.0) from module 0.5.1 (chart 1.21.0, n8n 2.49.6)
-to this release (chart 2.0.0, n8n 3.4.1):
+to chart 2.0.0 with n8n 3.4.1:
 
 - The plan was `2 to add, 2 to change, 0 to destroy`, nothing replaced: the n8n
   release in place (chart version, `atomic` and `cleanup_on_fail` to `false`,
