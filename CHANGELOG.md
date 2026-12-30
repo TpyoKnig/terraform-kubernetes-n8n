@@ -32,9 +32,10 @@ before you apply. The changes that need a decision or an action:
   (n8n-io/terraform-aws-n8n#183, n8n-io/terraform-aws-n8n#189). Every `required_version` (root,
   both submodules and all examples) moves from `>= 1.11` to `>= 1.13`, so
   `terraform init` on 1.11 or 1.12 fails with an unsupported Terraform Core
-  version error. Upgrade the CLI locally and in automation, and widen any
-  `required_version` of your own that excludes 1.13. `terraform test` on
-  1.12.x and earlier leaks about one provider process per run block, which
+  version error. Upgrade the CLI locally and in automation; adjust any caller
+  `required_version` with no overlap with `>= 1.13` before using this release.
+  Preserve deliberate higher minimums. `terraform test` on 1.12.x and earlier
+  leaks about one provider process per run block, which
   is why the floor is 1.13 and not 1.12. CI's `TF_FLOOR_VERSION` is now
   `1.13.5`. No inputs, outputs, resources or state change. Stay on the
   previous module release to keep Terraform 1.11 or 1.12.
