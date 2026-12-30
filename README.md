@@ -90,7 +90,7 @@ Postgres and Valkey are only inside that boundary on the in-cluster defaults. Se
 
 ## Prerequisites
 
-- A running Kubernetes cluster and a kubeconfig for it. Terraform `>= 1.11`.
+- A running Kubernetes cluster and a kubeconfig for it. Terraform `>= 1.13` (`init` fails on older CLIs).
 - **CloudNativePG operator**, cluster-wide, if you're on `postgres_backend = "cnpg"` (the default):
 
   ```bash
@@ -289,7 +289,7 @@ See [`docs/shared-responsibility.md`](./docs/shared-responsibility.md) for the f
 
 | Name | Version |
 | ---- | ------- |
-| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.11 |
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.13 |
 | <a name="requirement_helm"></a> [helm](#requirement\_helm) | ~> 3.0 |
 | <a name="requirement_kubectl"></a> [kubectl](#requirement\_kubectl) | ~> 1.14 |
 | <a name="requirement_kubernetes"></a> [kubernetes](#requirement\_kubernetes) | ~> 3.3 |

@@ -68,9 +68,9 @@ check "valkey_resource_request_not_above_limit" {
     # (variables.tf documents each as "only used when redis_backend =
     # valkey"), so a mismatched pair there is inert, not a real Kubernetes
     # API rejection, and must not fail the plan. Wraps an inner null guard ?
-    # true : body, per AGENTS.md: this module's floor (>= 1.11) does not
-    # short-circuit ||, so the comparison on the right must never run while
-    # either side is null.
+    # true : body, per AGENTS.md's shared guard style. Terraform 1.13
+    # short-circuits ||, but the explicit null guard keeps comparisons defined
+    # when either side is absent.
     condition = alltrue([
       local.valkey_enabled ? (
         (local.valkey_cpu_request_millicores == null || local.valkey_cpu_limit_millicores == null) ? true : (

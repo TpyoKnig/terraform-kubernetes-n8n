@@ -702,8 +702,8 @@ check "otel_tuning_requires_master_switch" {
 # deployment, and none can be decided with certainty from the inputs alone.
 #
 # Written as `guard ? body : true` per AGENTS.md's consistency rule for
-# guard-style conditions. (The floor is 1.11, which does short-circuit && and
-# ||; the shape predates that floor and stays for consistency, not necessity.)
+# guard-style conditions. The 1.13 floor short-circuits && and ||; the shape
+# predates that floor and stays for consistency, not necessity.
 
 check "custom_image_repository_needs_an_explicit_tag" {
   assert {
