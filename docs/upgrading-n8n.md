@@ -309,8 +309,8 @@ task-runner, or worker-concurrency change in any of them.
 ## Chart 1.21.0 to 2.0.0 (n8n 2.49.6 to 3.4.1)
 
 `n8n_chart_version` now defaults to `"2.0.0"` (was `"1.21.0"`) and
-`n8n_image_tag` to `"3.4.1"` (was `"2.49.6"`), the chart's appVersion, both at
-the existing default `n8n_chart_repository`
+`n8n_image_tag` to `"3.7.6"` (was `"2.49.6"`), independently of the chart's
+`appVersion` of `"3.4.1"`, both at the existing default `n8n_chart_repository`
 (`oci://ghcr.io/n8n-io/n8n-helm-chart`). **This upgrade moves n8n from 2.x to
 3.x, which is one-way**; read "Before you apply" below first. The module's Helm
 values now target chart 2.0's input schema
@@ -696,7 +696,7 @@ helm history n8n -n <namespace>                          # newest revision: depl
 kubectl get pods -n <namespace>                          # every pod Ready
 kubectl get configmap -n <namespace> n8n n8n-main n8n-worker n8n-webhook-processor n8n-task-runner
 kubectl get secret -n <namespace> n8n-task-runner-token  # task runners on only
-kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # 3.4.1
+kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # 3.7.6
 ```
 
 Then check that a Webhook node shows your public address rather than

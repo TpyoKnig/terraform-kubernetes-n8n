@@ -144,8 +144,8 @@ three inputs that work together:
 
 ```hcl
 n8n_image_repository       = "ghcr.io/you/n8n-with-nodes"
-n8n_image_tag              = "3.4.1-mynodes"
-n8n_task_runner_image_tag  = "3.4.1"            # the n8n version underneath
+n8n_image_tag              = "3.7.6-mynodes"
+n8n_task_runner_image_tag  = "3.7.6"            # the n8n version underneath
 n8n_custom_extensions_path = "/opt/n8n-nodes"    # where n8n scans, N8N_CUSTOM_EXTENSIONS
 ```
 
@@ -154,7 +154,7 @@ you find them in a CrashLoopBackOff. A custom repository with no explicit tag is
 rejected, because a custom repository almost never publishes one called
 `stable`. A custom image with task runners on and no runner tag is rejected,
 because the chart would otherwise resolve the runner tag from the application
-tag, and `n8nio/runners` has never published `3.4.1-mynodes`. A
+tag, and `n8nio/runners` has never published `3.7.6-mynodes`. A
 `n8n_custom_extensions_path` that no volume mount or custom image provides is
 rejected too.
 
