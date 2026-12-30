@@ -74,7 +74,7 @@ run "binary_storage_is_database_without_a_shared_volume" {
 # shared_storage_class through n8n_binary_data_mode to the output, and only
 # that: the rendered environment is not assertable here, because helm_release
 # values resolve to (known after apply) under the mocked providers. The module's
-# own suite asserts what reaches config.extraEnv.
+# own suite asserts what reaches env.shared.
 run "binary_storage_is_filesystem_with_a_shared_volume" {
   command = plan
 
@@ -351,8 +351,8 @@ run "a_drive_relative_windows_path_is_resolved_not_passed_through" {
 
 # ── ai_assistant output ──────────────────────────────────────────────────────
 # helm_release.values resolves to (known after apply) under the mocked
-# providers (see the file header), so what actually reaches
-# config.extraEnv in the n8n release is not assertable here - that coverage is
+# providers (see the file header), so what actually reaches the n8n
+# release's env maps is not assertable here - that coverage is
 # the module's own tests/defaults.tftest.hcl. What this root declares itself is
 # the ai_assistant output's construction from sandbox_namespace and
 # sandbox_release_name, which is plain interpolation this test can reach.

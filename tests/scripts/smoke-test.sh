@@ -10,7 +10,9 @@
 # It auto-detects the topology by probing the namespace. Queue mode (separate
 # worker and webhook-processor pools) is what this module deploys by default,
 # so the multi path is the usual one: pod health, queue mode, Redis, the KEDA
-# ScaledObject, HTTPS, API, and an end-to-end execution.
+# ScaledObject, HTTPS, API, and an end-to-end execution: a webhook-triggered
+# workflow through the queue, with JavaScript and Python Code nodes when the
+# workers carry the task runner sidecar.
 #
 # Usage:
 #   # Run from the example directory, outputs are read automatically:
@@ -41,8 +43,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 for _env_candidate in "$SCRIPT_DIR/.env" "$(pwd)/.env"; do
   if [[ -f "$_env_candidate" ]]; then
+    set -a
     # shellcheck disable=SC1090
-    set -a; source "$_env_candidate"; set +a
+    source "$_env_candidate"
+    set +a
     break
   fi
 done
@@ -199,6 +203,13 @@ LOAD_SEED_JOBS="${LOAD_SEED_JOBS:-20}"   # jobs queued in phase 1 to trigger the
 SCALE_WAIT_SECS="${SCALE_WAIT_SECS:-180}"
 LOAD_JOB_DURATION_SECS="${LOAD_JOB_DURATION_SECS:-10}"
 
+# Set to "true" to leave the Python Code node out of the workflow execution
+# test, for a task runner image without Python (n8n_task_runner_image_tag
+# naming one, or a launcher config of your own). The module's own launcher
+# config is read for this too: n8n_task_runner_python_enabled = false already
+# leaves the node out.
+SMOKE_SKIP_PYTHON="${SMOKE_SKIP_PYTHON:-false}"
+
 # Expected minimum replica counts. Exactly one main: leader election among
 # mains is a licensed feature this module does not carry, so a second main
 # would be a second leader. Queue mode carries the load through the worker and
@@ -231,6 +242,30 @@ fail()   { echo -e "  ${RED}✘${RESET}  $*"; FAIL=$((FAIL + 1)); }
 warn()   { echo -e "  ${YELLOW}⚠${RESET}  $*"; WARN=$((WARN + 1)); }
 skip()   { echo -e "  ${YELLOW}-${RESET}  $* ${YELLOW}(skipped)${RESET}"; SKIPPED=$((SKIPPED + 1)); }
 info()   { echo -e "      ${CYAN}↳${RESET} $*"; }
+
+# Deactivate then delete a workflow the test created. n8n 3.x unpublishes
+# asynchronously, so a DELETE straight after the deactivate can answer 409
+# ("Workflow is still being unpublished"). Retry for a few seconds, and say so
+# when it still does not go through instead of reporting a deletion that did
+# not happen.
+smoke_delete_workflow() {
+  local id="$1" label="$2" status=""
+  curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null --max-time 10 -X POST \
+    -H "X-N8N-API-KEY: $N8N_API_KEY" \
+    "${N8N_URL%/}/api/v1/workflows/${id}/deactivate" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    status=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null -w "%{http_code}" --max-time 10 -X DELETE \
+      -H "X-N8N-API-KEY: $N8N_API_KEY" \
+      "${N8N_URL%/}/api/v1/workflows/${id}" 2>/dev/null) || true
+    [[ "$status" == "200" ]] && break
+    sleep 1
+  done
+  if [[ "$status" == "200" ]]; then
+    info "$label deleted"
+  else
+    warn "$label (id: $id) was not deleted (last HTTP ${status:-000}); delete it by hand"
+  fi
+}
 
 require_cmd() {
   if ! command -v "$1" &>/dev/null; then
@@ -638,17 +673,19 @@ if kubectl get hpa n8n-main -n "$NAMESPACE" &>/dev/null 2>&1; then
 else
   pass "No n8n-main HPA, as designed (the main Deployment does not scale)"
 fi
-# Two possible names. Off the KEDA path the chart renders its own
-# n8n-webhook-processor HPA; on it, the chart suppresses that one and the
-# module renders n8n-webhook-processor-supplementary in its place. Exactly one
-# should exist, and which one is not the point: that the pool has an
-# autoscaler at all is.
+# Two possible names, one at a time. Off the KEDA path the chart renders its
+# own n8n-webhook-processor HPA (hpa.webhookProcessor). On it the module turns
+# that one off itself and renders n8n-webhook-processor-supplementary in its
+# place (scaling.tf): chart 2.0 skips its webhook HPA only where KEDA scales the
+# webhook processors, which the module never asks for (queue depth is the wrong
+# signal for an HTTP ingest tier), so left on it would sit beside the module's.
+# Which one exists is not the point: that the pool has an autoscaler at all is.
 if kubectl get hpa n8n-webhook-processor -n "$NAMESPACE" &>/dev/null 2>&1; then
   check_hpa "n8n-webhook-processor" "Webhook processor (chart)"
 elif kubectl get hpa n8n-webhook-processor-supplementary -n "$NAMESPACE" &>/dev/null 2>&1; then
   check_hpa "n8n-webhook-processor-supplementary" "Webhook processor (module, KEDA path)"
 else
-  fail "No HPA for the webhook processor. The chart suppresses its own whenever keda.enabled is true, so the module must supply one."
+  fail "No HPA for the webhook processor. The chart renders n8n-webhook-processor off the KEDA path and the module renders n8n-webhook-processor-supplementary on it, and n8n_webhook_hpa_enabled = false removes both: check that input, or that your own autoscaler targets the n8n-webhook-processor Deployment."
 fi
 
 # Workers: prefer KEDA ScaledObject (queue-depth), fall back to CPU-based HPA
@@ -994,12 +1031,24 @@ fi
 
 # ── Workflow execution ────────────────────────────────────────────────────────
 #
-# Single mode: Webhook → JS Code → Python Code
-#   Exercises both task runner language runtimes end-to-end.
+# Queue mode: Webhook → Set, then a JS Code node when the worker pods carry the
+# task runner sidecar, and a Python Code node when that sidecar runs Python.
+# Code nodes run on workers in queue mode, so this is the end-to-end runner
+# check. The sidecar check above only confirms the runner container and its
+# logs; a Code node that executes proves the runner reached the task broker
+# with the auth token and took the task. That token is the module's own
+# (the n8n-task-runner-token Secret), which chart 2.0 reads on both sides of
+# the connection and no longer mints itself.
 #
-# Multi mode: Webhook → Set
-#   Lightweight, verifies queue routing; task runner is covered by the
-#   sidecar check above.
+# Python has no switch in chart 2.0 (taskRunners.nativePythonRunner is gone):
+# the launcher config the sidecar loads decides which runners start. This
+# module mounts its own, which lists a python runner unless
+# n8n_task_runner_python_enabled is false, so that config is what is read
+# here and a deployment that left Python out is not failed for it.
+# SMOKE_SKIP_PYTHON=true leaves the Python node out regardless, for a runner
+# image without Python.
+#
+# Single mode: Webhook → JS Code → Python Code, on the standalone pod's sidecar.
 
 if [[ "$DEPLOY_MODE" == "single" ]]; then
   header "Workflow Execution (JS + Python runners)"
@@ -1007,104 +1056,90 @@ else
   header "Workflow Execution via Queue"
 fi
 
+# Resolved before the credentials check below, so a reason for leaving a node
+# out is reported whether or not the test then runs.
+smoke_js_runner=false
+smoke_py_runner=false
+if [[ "$DEPLOY_MODE" == "single" ]] || echo "${worker_containers:-}" | grep -qiE "runner"; then
+  smoke_js_runner=true
+  smoke_py_runner=true
+fi
+if [[ "$smoke_py_runner" == true && "$SMOKE_SKIP_PYTHON" == true ]]; then
+  smoke_py_runner=false
+  info "Python runner not exercised: SMOKE_SKIP_PYTHON=true"
+elif [[ "$smoke_py_runner" == true && "$DEPLOY_MODE" == "multi" ]]; then
+  # Chart 2.0 mounts the launcher config at taskRunners.customConfig's
+  # ConfigMap; the volume name is the chart's. Without that volume the runner
+  # image's own config applies, and the default image runs Python.
+  launcher_cm=$(kubectl get deployment n8n-worker -n "$NAMESPACE" \
+    -o jsonpath='{.spec.template.spec.volumes[?(@.name=="task-runner-config")].configMap.name}' 2>/dev/null || true)
+  if [[ -n "$launcher_cm" ]]; then
+    if launcher_cfg=$(kubectl get configmap "$launcher_cm" -n "$NAMESPACE" \
+        -o jsonpath='{.data.n8n-task-runners\.json}' 2>/dev/null) && [[ -n "$launcher_cfg" ]]; then
+      if ! grep -qE '"runner-type"[[:space:]]*:[[:space:]]*"python"' <<<"$launcher_cfg"; then
+        smoke_py_runner=false
+        info "Python runner not exercised: the launcher config in ConfigMap $launcher_cm lists no python runner (n8n_task_runner_python_enabled = false)"
+      fi
+    else
+      # Only an explicit absence skips Python quietly. Anything that leaves the
+      # answer open is a warning, so a pass never hides an unverified runner.
+      smoke_py_runner=false
+      warn "Python runner not verified: could not read the launcher config from ConfigMap $launcher_cm"
+    fi
+  fi
+fi
+
 if [[ -z "$N8N_URL" || -z "$N8N_API_KEY" || -z "$PY_JSON" ]]; then
   skip "Workflow execution test (requires N8N_URL, N8N_API_KEY and a working Python)"
 else
   webhook_path="smoke-test-$$"
 
-  if [[ "$DEPLOY_MODE" == "single" ]]; then
-    # Single: Webhook → JS Code → Python Code (exercises both runners)
-    workflow_payload="{
-      \"name\": \"__smoke-test__\",
-      \"nodes\": [
-        {
-          \"id\": \"a1b2c3d4-0001-0001-0001-000000000001\",
-          \"name\": \"Webhook\",
-          \"type\": \"n8n-nodes-base.webhook\",
-          \"typeVersion\": 1,
-          \"position\": [250, 300],
-          \"webhookId\": \"${webhook_path}\",
-          \"parameters\": {
-            \"httpMethod\": \"POST\",
-            \"path\": \"${webhook_path}\",
-            \"responseMode\": \"onReceived\"
-          }
-        },
-        {
-          \"id\": \"a1b2c3d4-0002-0002-0002-000000000002\",
-          \"name\": \"JS Code\",
-          \"type\": \"n8n-nodes-base.code\",
-          \"typeVersion\": 2,
-          \"position\": [450, 300],
-          \"parameters\": {
-            \"jsCode\": \"return [{ json: { js_runner: 'passed' } }];\"
-          }
-        },
-        {
-          \"id\": \"a1b2c3d4-0003-0003-0003-000000000003\",
-          \"name\": \"Python Code\",
-          \"type\": \"n8n-nodes-base.code\",
-          \"typeVersion\": 2,
-          \"position\": [650, 300],
-          \"parameters\": {
-            \"language\": \"python\",
-            \"pythonCode\": \"return [{'json': {'python_runner': 'passed'}}]\"
-          }
-        }
-      ],
-      \"connections\": {
-        \"Webhook\": {
-          \"main\": [[{ \"node\": \"JS Code\", \"type\": \"main\", \"index\": 0 }]]
-        },
-        \"JS Code\": {
-          \"main\": [[{ \"node\": \"Python Code\", \"type\": \"main\", \"index\": 0 }]]
-        }
-      },
-      \"settings\": {}
-    }"
-    exec_success_msg="Execution completed successfully - JS and Python runners both processed"
-  else
-    # Multi: Webhook → Set (lightweight queue-mode test)
-    workflow_payload="{
-      \"name\": \"__smoke-test__\",
-      \"nodes\": [
-        {
-          \"id\": \"a1b2c3d4-0001-0001-0001-000000000001\",
-          \"name\": \"Webhook\",
-          \"type\": \"n8n-nodes-base.webhook\",
-          \"typeVersion\": 1,
-          \"position\": [250, 300],
-          \"webhookId\": \"${webhook_path}\",
-          \"parameters\": {
-            \"httpMethod\": \"POST\",
-            \"path\": \"${webhook_path}\",
-            \"responseMode\": \"onReceived\"
-          }
-        },
-        {
-          \"id\": \"a1b2c3d4-0002-0002-0002-000000000002\",
-          \"name\": \"Set\",
-          \"type\": \"n8n-nodes-base.set\",
-          \"typeVersion\": 3.4,
-          \"position\": [450, 300],
-          \"parameters\": {
-            \"assignments\": {
-              \"assignments\": [
-                { \"id\": \"1\", \"name\": \"smoke_test\", \"value\": \"passed\", \"type\": \"string\" }
-              ]
-            }
-          }
-        }
-      ],
-      \"connections\": {
-        \"Webhook\": {
-          \"main\": [[{ \"node\": \"Set\", \"type\": \"main\", \"index\": 0 }]]
-        }
-      },
-      \"settings\": {}
-    }"
-    exec_success_msg="Execution completed successfully - queue mode is working"
-  fi
+  smoke_set=false
+  [[ "$DEPLOY_MODE" == "multi" ]] && smoke_set=true
+
+  workflow_desc="Webhook"
+  [[ "$smoke_set" == true ]] && workflow_desc="$workflow_desc → Set"
+  [[ "$smoke_js_runner" == true ]] && workflow_desc="$workflow_desc → JS Code"
+  [[ "$smoke_py_runner" == true ]] && workflow_desc="$workflow_desc → Python Code"
+
+  # The payload is built in Python so the optional nodes chain without a JSON
+  # string per combination.
+  workflow_payload=$(WEBHOOK_PATH="$webhook_path" RUN_SET="$smoke_set" RUN_JS="$smoke_js_runner" RUN_PY="$smoke_py_runner" "$PY_JSON" - <<'PYEOF'
+import json, os
+p = os.environ["WEBHOOK_PATH"]
+webhook = {"id": "a1b2c3d4-0001-0001-0001-000000000001", "name": "Webhook",
+    "type": "n8n-nodes-base.webhook", "typeVersion": 1, "webhookId": p,
+    "parameters": {"httpMethod": "POST", "path": p, "responseMode": "onReceived"}}
+optional = []
+if os.environ["RUN_SET"] == "true":
+    optional.append({"id": "a1b2c3d4-0002-0002-0002-000000000002", "name": "Set",
+        "type": "n8n-nodes-base.set", "typeVersion": 3.4,
+        "parameters": {"assignments": {"assignments": [
+            {"id": "1", "name": "smoke_test", "value": "passed", "type": "string"}]}}})
+if os.environ["RUN_JS"] == "true":
+    optional.append({"id": "a1b2c3d4-0003-0003-0003-000000000003", "name": "JS Code",
+        "type": "n8n-nodes-base.code", "typeVersion": 2,
+        "parameters": {"jsCode": "return [{ json: { js_runner: 'passed' } }];"}})
+if os.environ["RUN_PY"] == "true":
+    # language "python" runs on the native Python runner on n8n 2.x and 3.x
+    # (Pyodide was removed in 2.0).
+    optional.append({"id": "a1b2c3d4-0004-0004-0004-000000000004", "name": "Python Code",
+        "type": "n8n-nodes-base.code", "typeVersion": 2,
+        "parameters": {"language": "python",
+                       "pythonCode": "return [{'json': {'python_runner': 'passed'}}]"}})
+nodes = [webhook] + optional
+for i, node in enumerate(nodes):
+    node["position"] = [250 + 200 * i, 300]
+conns = {a["name"]: {"main": [[{"node": b["name"], "type": "main", "index": 0}]]}
+         for a, b in zip(nodes, nodes[1:])}
+print(json.dumps({"name": "__smoke-test__", "nodes": nodes, "connections": conns, "settings": {}}))
+PYEOF
+)
+
+  exec_success_msg="Execution completed successfully"
+  [[ "$DEPLOY_MODE" == "multi" ]] && exec_success_msg="$exec_success_msg - queue mode is working"
+  [[ "$smoke_js_runner" == true ]] && exec_success_msg="$exec_success_msg (JS runner exercised)"
+  [[ "$smoke_py_runner" == true ]] && exec_success_msg="$exec_success_msg (Python runner exercised)"
 
   # Create workflow
   create_response=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -w "\n%{http_code}" \
@@ -1125,9 +1160,7 @@ else
   else
     workflow_id=$(echo "$create_body" | "$PY_JSON" -c "import sys,json; print(json.load(sys.stdin)['id'])" 2>/dev/null || echo "")
     pass "Test workflow created (id: $workflow_id)"
-    if [[ "$DEPLOY_MODE" == "single" ]]; then
-      info "Webhook → JS Code node → Python Code node (exercises both runners)"
-    fi
+    info "Workflow: $workflow_desc"
 
     # Activate so the webhook listener starts
     activate_status=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null -w "%{http_code}" \
@@ -1203,6 +1236,11 @@ else
             fail "Execution ended with status: $exec_state"
             if [[ "$DEPLOY_MODE" == "single" && -n "${N8N_POD:-}" ]]; then
               info "Check logs: kubectl logs $N8N_POD -n $NAMESPACE -c n8n --tail=50"
+            elif [[ "$DEPLOY_MODE" == "multi" ]]; then
+              info "Check logs: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c n8n-worker --tail=50"
+              if [[ "$smoke_js_runner" == true ]]; then
+                info "and the runner sidecar: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c task-runner --tail=50"
+              fi
             fi
             break
           elif [[ "$i" -eq 30 ]]; then
@@ -1220,13 +1258,7 @@ else
     fi
 
     # Cleanup, deactivate then delete
-    curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null --max-time 10 -X POST \
-      -H "X-N8N-API-KEY: $N8N_API_KEY" \
-      "${N8N_URL%/}/api/v1/workflows/${workflow_id}/deactivate" 2>/dev/null || true
-    curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null --max-time 10 -X DELETE \
-      -H "X-N8N-API-KEY: $N8N_API_KEY" \
-      "${N8N_URL%/}/api/v1/workflows/${workflow_id}" 2>/dev/null || true
-    info "Test workflow deleted"
+    smoke_delete_workflow "$workflow_id" "Test workflow"
   fi
 fi
 
@@ -1436,13 +1468,7 @@ EOF
       fi
 
       if [[ -n "$load_workflow_id" ]]; then
-        curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null --max-time 10 -X POST \
-          -H "X-N8N-API-KEY: $N8N_API_KEY" \
-          "${N8N_URL%/}/api/v1/workflows/${load_workflow_id}/deactivate" 2>/dev/null || true
-        curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null --max-time 10 -X DELETE \
-          -H "X-N8N-API-KEY: $N8N_API_KEY" \
-          "${N8N_URL%/}/api/v1/workflows/${load_workflow_id}" 2>/dev/null || true
-        info "Load test workflow deleted"
+        smoke_delete_workflow "$load_workflow_id" "Load test workflow"
       fi
     fi
   fi

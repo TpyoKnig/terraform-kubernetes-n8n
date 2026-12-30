@@ -17,13 +17,28 @@
 # has looked at yet. Re-verifying a row's content when its key already exists
 # in an old version is still a human job: see the doc's own instructions.
 #
+# N8N_CHART_DIR: point at a local chart checkout instead of `helm show
+# values`-ing the pinned n8n_chart_version. Useful against a chart still in
+# review (no released version to pull). When set, check 1 compares the doc's
+# version line against that chart's own Chart.yaml `version` field instead of
+# n8n_chart_version's default, and check 2 reads that chart's values.yaml
+# directly instead of calling `helm show values`. Resolved to an absolute
+# path before this script cd's to the repo root, so a relative value is
+# interpreted relative to the directory the script was invoked from, not
+# the repo.
+#
 # Requires: helm. No terraform, no credentials, no cluster.
 #
 # Usage: tests/scripts/check-helm-chart-coverage.sh
+#        N8N_CHART_DIR=/path/to/chart tests/scripts/check-helm-chart-coverage.sh
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ -n "${N8N_CHART_DIR:-}" ]]; then
+  chart_dir_abs="$(cd "$N8N_CHART_DIR" 2>/dev/null && pwd)" || { echo "N8N_CHART_DIR not found: $N8N_CHART_DIR" >&2; exit 1; }
+  N8N_CHART_DIR="$chart_dir_abs"
+fi
 cd "$REPO_ROOT"
 
 command -v helm >/dev/null 2>&1 || { echo "helm not found on PATH" >&2; exit 1; }
@@ -42,7 +57,17 @@ if [[ -z "$pinned_version" || -z "$pinned_repository" ]]; then
   exit 1
 fi
 
-# Matches "Measured against chart **1.16.0**", this doc's own phrasing (not
+if [[ -n "${N8N_CHART_DIR:-}" ]]; then
+  chart_version="$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*/\1/p' "$N8N_CHART_DIR/Chart.yaml" | head -1)"
+  if [[ -z "$chart_version" ]]; then
+    echo "Could not read version from $N8N_CHART_DIR/Chart.yaml" >&2
+    exit 1
+  fi
+else
+  chart_version="$pinned_version"
+fi
+
+# Matches "Measured against chart **2.0.0**", this doc's own phrasing (not
 # the "Verified against chart version \`X\`" backtick form the AWS sibling's
 # doc uses).
 doc_version="$(sed -n 's/.*Measured against chart \*\*\([^*]*\)\*\*.*/\1/p' "$DOC_FILE" | head -1)"
@@ -52,19 +77,31 @@ if [[ -z "$doc_version" ]]; then
   exit 1
 fi
 
-if [[ "$doc_version" != "$pinned_version" ]]; then
-  cat >&2 <<EOF
+if [[ "$doc_version" != "$chart_version" ]]; then
+  if [[ -n "${N8N_CHART_DIR:-}" ]]; then
+    cat >&2 <<EOF
+$DOC_FILE claims chart version $doc_version, but N8N_CHART_DIR's Chart.yaml
+reports $chart_version. Update the doc's version line to match the chart
+checkout you are verifying against.
+EOF
+  else
+    cat >&2 <<EOF
 $DOC_FILE claims chart version $doc_version, but n8n_chart_version's default in
 $VARS_FILE is $pinned_version. Diff the two versions' values.yaml
 (tests/scripts/chart-values-diff.sh), update any affected coverage rows, and
 change the doc's version line in the same PR.
 EOF
+  fi
   exit 1
 fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-helm show values "${pinned_repository}/n8n" --version "$pinned_version" >"$tmp/values.yaml"
+if [[ -n "${N8N_CHART_DIR:-}" ]]; then
+  cp "$N8N_CHART_DIR/values.yaml" "$tmp/values.yaml"
+else
+  helm show values "${pinned_repository}/n8n" --version "$pinned_version" >"$tmp/values.yaml"
+fi
 
 # Top-level keys only: unindented "key:" lines. This chart's values.yaml never
 # puts a document-level list item at column 0, so this is a clean extraction
@@ -92,6 +129,7 @@ contract_section="$(sed -n '/^## Coverage by chart section/,$p' "$DOC_FILE")"
 # a key that only turns up inside prose (e.g. a section whose body happens to
 # contain the word "tests", which is also a top-level chart key) no longer
 # satisfies the check without a real row or list entry behind it.
+# shellcheck disable=SC2016 # the backticks are the pattern, not a command substitution
 backticked_terms="$(grep -oE '`[^`]*`' <<<"$contract_section" || true)"
 
 missing=()
@@ -108,7 +146,7 @@ done
 
 if [[ ${#missing[@]} -gt 0 ]]; then
   cat >&2 <<EOF
-$DOC_FILE does not mention ${#missing[@]} top-level key(s) from chart $pinned_version's
+$DOC_FILE does not mention ${#missing[@]} top-level key(s) from chart $chart_version's
 values.yaml, in either the coverage table or the "Not currently configurable"
 list: ${missing[*]}
 
@@ -118,4 +156,4 @@ EOF
   exit 1
 fi
 
-echo "OK: $DOC_FILE is verified against chart $pinned_version (${#chart_keys[@]} top-level keys covered)."
+echo "OK: $DOC_FILE is verified against chart $chart_version (${#chart_keys[@]} top-level keys covered)."

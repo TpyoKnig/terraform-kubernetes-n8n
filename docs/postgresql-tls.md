@@ -125,38 +125,53 @@ affects this connection.
 
 `db_postgresdb_ssl_ca_pem`, trimmed of surrounding whitespace, is passed to the
 n8n Helm chart's `database.ssl.ca` value (`local.postgres_ssl_ca_values` in
-`locals.tf`), which the chart renders as the `DB_POSTGRESDB_SSL_CA`
-environment variable on the main, worker, and webhook-processor pods
-(chart 1.14.0 through at least 1.21.0). This is the one case where this module
-sets `database.ssl` at all: `DB_POSTGRESDB_SSL_ENABLED` and
-`DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED` are otherwise expressed through
-`config.extraEnv`, never through the chart's own `database.ssl.enabled` /
-`.rejectUnauthorized`, because on charts before 1.15.0 the enable flag rendered
-`DB_POSTGRESDB_SSL`, a name n8n does not read, and the reject flag renders a
-name this module already emits unconditionally, which duplicates an
-environment variable and fails every later Helm upgrade. See the comment on
-`local.k8s_values_database` in `locals.tf` for the full history.
+`locals.tf`). Chart 2.0.0 renders it as the `DB_POSTGRESDB_SSL_CA` environment
+variable, through the shared env ConfigMap (`n8n`) that the main, worker, and
+webhook-processor containers load with `envFrom`. This is the one case where
+this module sets `database.ssl` at all.
 
-When a CA is active, this module still avoids that duplicate: it omits its own
-`DB_POSTGRESDB_SSL_ENABLED` entry only on a chart version it has verified
-renders that name itself from `database.ssl.enabled` (1.15.0 and later, from
-the configured `n8n_chart_repository`), and keeps emitting
-`DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED` from `config.extraEnv` unconditionally
-by pinning the chart's own `database.ssl.rejectUnauthorized = true`, which
-suppresses the chart's conditional render of that same name. See
-`local.n8n_chart_renders_postgres_ssl_enabled` and
-`local.postgres_ssl_ca_values` in `locals.tf`, and
-`tests/scripts/check-n8n-chart.sh`, which renders the real chart to prove
-exactly one of each name reaches the main Deployment.
+The chart computes three Postgres TLS variables from `database.ssl`
+(`templates/_env.tpl`): `DB_POSTGRESDB_SSL_ENABLED` whenever `ssl.enabled` is
+true, `DB_POSTGRESDB_SSL_CA` from `ssl.ca`, and
+`DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED` only when `ssl.rejectUnauthorized` is
+false. Chart 2.0 fails the Helm render when an env map names a variable the
+chart computes, where chart 1.x rendered a second entry that Kubernetes
+resolved last-wins and that wedged every later `helm upgrade`. So each name has
+exactly one source:
 
-Keeping the CA inside the Helm release means a failed upgrade's atomic
-rollback restores the previous CA together with the pods, removing the CA is a
-Helm-only change with no separate object to delete first, and the chart's
-`checksum/config` pod annotation rolls the pods whenever only the CA changes.
+- With `db_postgresdb_ssl_enabled = false`, `database.ssl` stays unset and the
+  module sends only `DB_POSTGRESDB_SSL_ENABLED=false` through `env.shared`.
+  n8n ignores `DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED` when TLS is off.
+- With TLS on and no CA, the module sends
+  `DB_POSTGRESDB_SSL_ENABLED=true` and
+  `DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED` from
+  `db_postgresdb_ssl_reject_unauthorized` through `env.shared`.
+- With a CA and TLS on, the module sets `database.ssl.enabled = true`,
+  `.rejectUnauthorized = true` and `.ca`. `DB_POSTGRESDB_SSL_ENABLED` and
+  `DB_POSTGRESDB_SSL_CA` then come from the chart, and the module drops its own
+  `DB_POSTGRESDB_SSL_ENABLED` entry. `rejectUnauthorized` is pinned true
+  only to suppress the chart's duplicate environment variable; the module's
+  `env.shared` entry remains the application's source and follows
+  `db_postgresdb_ssl_reject_unauthorized`. Set that input to `true` to verify
+  the server certificate with the CA; `false` still disables verification.
+
+`tests/scripts/check-n8n-chart.sh` renders the real chart to prove that exactly
+one of each name reaches the ConfigMaps and the Deployments, on both paths. The reserved-name guard on `n8n_extra_env` rejects these managed TLS names and
+other chart-computed names, preventing a caller from adding a second source.
+
+Keeping the CA inside the Helm release means rolling back a failed upgrade
+(by hand, or automatically with `n8n_helm_atomic = true`) restores the previous
+CA together with the pods, removing the CA is a Helm-only change with no
+separate object to delete first, and the chart's `checksum/config` pod
+annotation rolls the pods whenever only the CA changes.
 
 A CA certificate is public, so `db_postgresdb_ssl_ca_pem` is not marked
-sensitive; it is still stored in Terraform state and in the Helm release. The
-module checks only that the value has PEM certificate framing
+sensitive; it is still stored in Terraform state and in the Helm release, and
+because it lands in a ConfigMap it is readable by anyone who can read
+ConfigMaps in the n8n namespace. That access also exposes literal values
+supplied through `n8n_extra_env`; use the secret-backed input for sensitive
+values.
+The module checks only that the value has PEM certificate framing
 (`-----BEGIN CERTIFICATE-----` / `-----END CERTIFICATE-----`) and that it is
 at most 131050 UTF-8 bytes after trimming (the chart passes it to each
 container as an environment variable, and Linux refuses to start a container
@@ -209,3 +224,14 @@ the server's actual certificate chain fails every database connection closed
 after the rollout completes, so confirm a new CA or a newly turned-on
 verification in a non-production environment first, there is no fallback to an
 unverified connection once the setting is live.
+
+If a rollout fails because the new bundle does not cover the server's
+certificate, the apply fails when the upgrade reaches `n8n_helm_timeout` (600
+seconds by default). The CA is part of the Helm release, so a Helm rollback also
+restores the previous CA. With `n8n_helm_atomic = false` (the default) the
+release is left failed with the new CA: restore the previous bundle, or fix the
+new one, and apply again. With `n8n_helm_atomic = true` Helm rolls the release
+back itself, but Terraform still has the new CA in its desired values. Restore
+the previous bundle or fix the new one, then apply to reconcile. A CA change
+does not touch the database, so either way is safe here, unlike an upgrade that carries a one-way
+n8n migration (see [Upgrading n8n](./upgrading-n8n.md#failed-upgrades-no-longer-roll-back-by-themselves)).

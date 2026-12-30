@@ -7,6 +7,284 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+This release syncs the module with `n8n-io/terraform-aws-n8n` `main`
+(upstream `7e91a42..7d80f77`, 70 commits, each triaged). Its headline is the
+n8n Helm chart 2.0 and n8n 3.4.1 adoption (n8n-io/terraform-aws-n8n#206) with
+the opt-in atomic release and n8n-owned task timeout that came with it
+(#224): a one-way upgrade, so read **Breaking** first. Alongside it come
+worker scale-to-zero and KEDA pause (#145, #149, #185, #188), a configurable
+task-runner image repository (#168), plan-time guards for deprecated and
+chart-owned environment names (#148, #160), 63-character DNS label bounds
+(#127), and the CI and test tooling upstream added (a markdownlint gate #128,
+a second checkov pass #130 and #199, a Helm values render job #222, drift
+check hardening #191, #196 and #232, and smoke test hardening #152 and #155).
+The AWS, EKS, RDS and licence-only upstream changes have no counterpart in a
+Community-edition, workload-only module and are not ported.
+
+### Breaking
+
+This release moves the n8n Helm chart `1.21.0` -> `2.0.0` and, with the
+default `n8n_image_tag`, n8n `2.49.6` -> `3.4.1`. Read
+[docs/upgrading-n8n.md](./docs/upgrading-n8n.md#chart-1210-to-200-n8n-2496-to-341)
+before you apply. The changes that need a decision or an action:
+
+- **BREAKING: n8n 3.0's database migration is one-way.** n8n 3.0 changes the
+  database on its first start, and n8n 2.x cannot run against it
+  afterwards. In n8n 2.x, open **Settings > Migration Report** and fix what it
+  marks "Upgrade blocked" and "Executions will fail", then back up the
+  database and keep the `N8N_ENCRYPTION_KEY` with the backup, before you
+  apply. Going back to n8n 2.x means restoring that backup, then rolling the
+  release back (see the rollback procedure in the upgrade guide).
+- **BREAKING: chart `1.x` and `2.0.0-rc.N` are rejected at plan.** With chart
+  major 2, readable n8n image versions below 3.0 are also rejected; this guard
+  does not enforce a floor for later chart majors or unreadable/null tags. The
+  module sends the chart 2.0 values schema, which chart `1.x` ignores (n8n
+  would start with no configuration at all), and chart 2.0's task-runner
+  settings prevent n8n 2.x from starting.
+- **A failed n8n upgrade no longer rolls itself back**
+  (n8n-io/terraform-aws-n8n#224). `n8n_helm_atomic` defaults to `false`;
+  earlier versions always ran the n8n release with `atomic` and
+  `cleanup_on_fail` on. A failed apply can leave partially updated Kubernetes
+  objects, for you to inspect and reconcile before fixing forward or rolling
+  back by hand. Keep it `false` for this upgrade:
+  an automatic rollback would start n8n 2.x on a database n8n 3.x has already
+  migrated. On a first install a failed apply is not saved to state on
+  `hashicorp/helm` 3.3.0 and the next apply fails with `cannot re-use a
+  name`; see `docs/troubleshooting.md`. The Valkey release stays atomic.
+- **JavaScript Code node tasks stop after 60 seconds**
+  (n8n-io/terraform-aws-n8n#224). `n8n_task_runner_timeout` now defaults to
+  `null`, so n8n 3.0's own default applies, instead of the `300` the module
+  pinned. Python tasks already stopped at 60 on n8n 2.x. Set
+  `n8n_task_runner_timeout = 300` to keep the old limit.
+- **The task runner token moves to its own Secret, `n8n-task-runner-token`,
+  and it is a new token.** Chart `1.x` generated the token into a Secret named
+  `n8n-task-runners`, which chart 2.0 never renders, so the upgrade deletes
+  it (the ConfigMap of the same name that holds the launcher config is a
+  different object and stays). The module now generates the token with
+  `random_password.task_runner_token` and writes it to
+  `kubernetes_secret_v1.n8n_task_runner_token`. The runner and its broker are
+  in the same pod and every pod restarts on this upgrade, so nothing needs
+  the old value. Repoint anything outside the module that read the old
+  Secret.
+- **The core Secret `n8n-secrets` is read for `N8N_ENCRYPTION_KEY` only.**
+  The module keeps writing `N8N_HOST`, `N8N_PORT` and `N8N_PROTOCOL` into it
+  for a rollback to chart `1.x`; chart 2.0 never reads them.
+  `n8n_encryption_key_secret_ref` needs only the one key now.
+- **n8n 3.0 changes defaults the module leaves to n8n:** unverified community
+  packages are no longer installed or loaded
+  (`n8n_unverified_packages_enabled`), the Compression node drops to 256 MiB
+  decompressed and 1,000 archive entries
+  (`n8n_compression_max_decompressed_size_bytes`,
+  `n8n_compression_max_zip_entries`), the Content-Security-Policy is enforced,
+  and Chat Hub is off. The CSP and Chat Hub have no typed input; use
+  `n8n_extra_env` (the upgrade guide lists the variables).
+- **Chart 2.0 pod defaults:** pods no longer mount a Kubernetes API token
+  (`serviceAccount.automountServiceAccountToken` is `false`), the chart no
+  longer creates its Role and RoleBinding (`rbac.create` is `false`) and sets
+  `enableServiceLinks: false`. n8n reads none of these. The
+  `n8n_network_policy_enabled` allowlist is unchanged: the module sends the
+  same four egress rules explicitly, because chart 2.0 would otherwise allow
+  all egress.
+- **`n8n_extra_env` and `n8n_extra_env_from_secret` reject more names** and no
+  longer expand `$(VAR)` references. Literal values supplied through
+  `n8n_extra_env` become readable from the ConfigMaps in the n8n namespace.
+  `N8N_HOST` and `N8N_PROTOCOL` are no longer reserved.
+- **`n8n_worker_concurrency` now defaults to `null`.** The effective default
+  does not change: `n8n_execution_concurrency_limit` was already `-1`, so
+  workers already ran at n8n's own `10`. Setting `n8n_worker_concurrency`
+  together with a non-`-1` `n8n_execution_concurrency_limit` now fails
+  `terraform plan`, because chart 2.0 fails the render when both reach a
+  worker.
+- **Filesystem binary data mode** (`n8n_binary_data_mode = "filesystem"`) now
+  delivers the mode through a new ConfigMap, `n8n-binary-data`, referenced
+  from `env.shared`. No action: the mounts and the effective setting are
+  unchanged.
+- **Webhook processors keep their CPU `HPA`.** On the KEDA path the module
+  still creates `n8n-webhook-processor-supplementary` and now sends
+  `hpa.webhookProcessor.enabled = false`, because chart 2.0 would otherwise
+  render a second HPA beside it.
+
+Verified live on Talos: an apply from 0.5.1 (chart `1.21.0`, n8n `2.49.6`) with
+a workflow and a credential in place planned `2 to add, 2 to change, 0 to
+destroy`, migrated the database to n8n `3.4.1`, left the workflow and the
+credential working, and left the next plan empty. The editor was unavailable
+for about 50 seconds while main restarted; webhooks kept answering. See
+"Verified live" in the upgrade guide.
+
+### Added
+
+- Ported from n8n-io/terraform-aws-n8n#206: `n8n_otel_exporter_otlp_headers_secret_ref`
+  reads the OTLP header string (`N8N_OTEL_EXPORTER_OTLP_HEADERS`) from a
+  caller-managed Kubernetes Secret, rendered into `env.shared` as a
+  `secretKeyRef`. The value stays out of Terraform state, the Helm release
+  and the chart's env ConfigMaps, where the literal
+  `n8n_otel_exporter_otlp_headers` now lands. Mutually exclusive with
+  `n8n_otel_exporter_otlp_headers`.
+- Ported from n8n-io/terraform-aws-n8n#206: `kubernetes_secret_v1.n8n_task_runner_token`
+  (`n8n-task-runner-token`, key `N8N_RUNNERS_AUTH_TOKEN`) and
+  `random_password.task_runner_token`, created while
+  `n8n_task_runners_enabled = true`, and `kubernetes_config_map_v1.n8n_binary_data`
+  (`n8n-binary-data`), created only with
+  `n8n_binary_data_mode = "filesystem"`.
+- Ported from n8n-io/terraform-aws-n8n#224: `n8n_helm_atomic` (bool, default
+  `false`) sets `atomic` on the n8n Helm release. Before this input it was
+  always `true`, together with `cleanup_on_fail`, which is now always
+  `false`: it ran before the rollback and deleted objects the updated
+  Deployments referenced. The Valkey release is not affected and stays atomic. On
+  `hashicorp/helm` 3.3.0, a failed first install with `atomic` off is not
+  saved to state (hashicorp/terraform-provider-helm#1886); the recovery is
+  in `docs/troubleshooting.md`, and `true` is safe for a first install onto
+  a new database (it does not undo anything n8n migrated in an existing one).
+  See [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#rolling-back).
+
+### Changed
+
+- Ported from n8n-io/terraform-aws-n8n#206: **BREAKING: this module's Helm values
+  now target the n8n chart's 2.0 input schema** (env as per-component maps,
+  [n8n-io/n8n-hosting#250](https://github.com/n8n-io/n8n-hosting/pull/250)),
+  with no 1.x compatibility path. Chart 2.0 drops the `config.extraEnv` and
+  seven sibling `extraEnv` lists in favour of flat `env.<component>` maps.
+  Every environment variable the module passed through `config.extraEnv`
+  (`n8n_extra_env`, `n8n_extra_env_from_secret`, and the module's own
+  entries) now lands in `env.shared` (main, worker and webhook processor),
+  with `N8N_CONCURRENCY_PRODUCTION_LIMIT` in `env.worker` and
+  `N8N_RUNNERS_TASK_TIMEOUT` also in `env.taskRunner`. The chart renders
+  literal values into one ConfigMap per component (`n8n`, `n8n-main`,
+  `n8n-worker`, `n8n-webhook-processor`, `n8n-task-runner`) that each
+  container loads with `envFrom`, and keeps `secretKeyRef` values in the
+  container's own env list. The values are `local.n8n_env_shared`,
+  `local.n8n_env_worker` and `local.n8n_env_task_runner`. Callers can see
+  these differences:
+  - **More names are rejected at plan.** Chart 2.0 fails the render when an
+    env map repeats a name it computes itself, where chart 1.x rendered a
+    second entry that won. `EXECUTIONS_TIMEOUT`, `EXECUTIONS_TIMEOUT_MAX`,
+    `EXECUTIONS_DATA_PRUNE`, `EXECUTIONS_DATA_MAX_AGE`,
+    `EXECUTIONS_DATA_PRUNE_MAX_COUNT`, `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` and
+    `N8N_DEPLOYMENT_ARTIFACT` are now reserved. Use `n8n_execution_timeout`,
+    `n8n_execution_timeout_max`, `n8n_pruning_enabled`, `n8n_pruning_max_age`,
+    `n8n_pruning_max_count` and `n8n_termination_grace_period` instead.
+    `N8N_CONCURRENCY_PRODUCTION_LIMIT` is reserved whenever
+    `n8n_worker_concurrency` is set or `n8n_execution_concurrency_limit` is
+    not `-1`. If you set `EXECUTIONS_DATA_PRUNE = "false"` in
+    `n8n_extra_env`, replace it with `n8n_pruning_enabled = false` in the same
+    change, or pruning turns on and the next start deletes old executions.
+  - **`$(VAR)` references are no longer expanded.** Literal values now reach
+    pods through ConfigMap data loaded with `envFrom`, and Kubernetes only
+    expands `$(VAR)` in explicit `env[].value` entries. A value such as
+    `HTTPS_PROXY = "$(HTTP_PROXY)"` now arrives as that literal text. Write
+    the full value instead.
+  - **Literal values are readable from ConfigMaps.** Anyone who can read
+    ConfigMaps in the n8n namespace can read them, which includes the
+    literal `n8n_otel_exporter_otlp_headers`. Use
+    `n8n_otel_exporter_otlp_headers_secret_ref` for collector credentials and
+    `n8n_extra_env_from_secret` for anything else sensitive. Switching does
+    not remove the old value from earlier Terraform state versions or Helm
+    release revisions, so rotate credentials you supplied as literals.
+  - **`n8n_extra_helm_values` must not set `config.extraEnv`**, which chart 2.0
+    retired and fails the render on; the existing plan-time validation now
+    names the replacement. An overlay can add or change one variable under
+    `env.shared`, `env.worker` or `env.taskRunner`: Helm merges maps.
+  - n8n's public editor and webhook URLs are set through the chart's
+    `editor.url` and `webhook.url` values, always, instead of through the
+    split-ingress `config.extraEnv` entries (`k8s_split_ingress_urls` is
+    gone). The addresses n8n hands out are unchanged, including on the
+    split-ingress examples.
+  - `N8N_PROXY_HOPS`: where the module renders an Ingress, chart 2.0 sets the
+    variable itself to `1` on main and the webhook processors and rejects it
+    in an env map, so `n8n_proxy_hops` travels through
+    `chartEnvOverrides.shared` and `env.worker` there, and through
+    `env.shared` otherwise. Every pod type still carries the input's value.
+  - Postgres TLS: chart 2.0 computes `DB_POSTGRESDB_SSL_ENABLED`,
+    `DB_POSTGRESDB_SSL_CA` and, when false, `DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED`
+    from `database.ssl`, and fails the render on a duplicate. The module
+    keeps `db_postgresdb_ssl_reject_unauthorized` in `env.shared`, pins
+    `database.ssl.rejectUnauthorized = true` while a CA is delivered, and
+    omits its own `DB_POSTGRESDB_SSL_ENABLED` entry then
+    (`local.n8n_postgres_ssl_env`, `local.postgres_ssl_ca_values`). The
+    version gate `local.n8n_chart_renders_postgres_ssl_enabled` is gone:
+    every accepted chart renders it.
+- Ported from n8n-io/terraform-aws-n8n#206: **BREAKING: default `n8n_chart_version`
+  moves `1.21.0` -> `2.0.0` and default `n8n_image_tag` moves `2.49.6` ->
+  `3.4.1`** (the chart's appVersion), published at the existing
+  `n8n_chart_repository`. n8n 3.0 changes the database on its first start,
+  so the upgrade is one-way; see "Breaking" above. n8n 3.0 also
+  turns on encryption key rotation (main creates a data key in the database
+  on its first start, and exits if its database user cannot) and stops
+  reading several environment variables. `n8n_chart_version` now rejects a
+  chart `1.x` and `2.0.0-rc.N`, and a precondition on `helm_release.n8n`
+  rejects an `n8n_image_tag` below 3.0 (or, for a custom image whose tag
+  carries no version, an `n8n_task_runner_image_tag` below 3.0). An unset
+  `n8n_image_tag` is never checked: the chart's own n8n 3.x applies. Only the
+  tag decides, so do not split the chart bump from the n8n bump.
+- Ported from n8n-io/terraform-aws-n8n#206: **The task runner token has its own
+  Secret.** Chart 2.0 never generates the token and no longer accepts it as a
+  value, so `taskRunners.authToken.existingSecret` points at
+  `n8n-task-runner-token`. The module-managed core Secret `n8n-secrets`
+  carries `N8N_ENCRYPTION_KEY`, plus `N8N_HOST`, `N8N_PORT` and
+  `N8N_PROTOCOL` for a rollback to chart `1.x`. See "Breaking" above.
+- Ported from n8n-io/terraform-aws-n8n#206: `n8n_worker_concurrency` is nullable
+  and defaults to `null` (was `10`): the module then omits
+  `queueMode.workerConcurrency`, which is the chart's own default, so workers
+  start without a `--concurrency` flag and n8n applies `10`. Chart 2.0
+  removed `executions.concurrency.productionLimit`, so a non-`-1`
+  `n8n_execution_concurrency_limit` reaches workers as
+  `N8N_CONCURRENCY_PRODUCTION_LIMIT` in `env.worker`. A new validation, hosted
+  on `n8n_execution_concurrency_limit` (now `nullable = false`), rejects
+  setting both at once, because chart 2.0 fails the render when a worker
+  gets both. The effective default is unchanged (n8n's `10`).
+- Ported from n8n-io/terraform-aws-n8n#206: `n8n_task_runner_python_enabled` keeps
+  its meaning but acts on the launcher config the module mounts
+  (`task_runners_config.tf`) rather than on the retired
+  `taskRunners.nativePythonRunner`. `false` leaves the Python runner out of
+  that config; JavaScript is unaffected. The launcher config's JavaScript
+  runner now carries `--no-experimental-webstorage`, which the n8n 3.x runners
+  image needs, and the allowed environment gains
+  `N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT` (both runners) and
+  `N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN` (JavaScript).
+  `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS` and `N8N_NATIVE_PYTHON_RUNNER` stay
+  rejected by `n8n_extra_env`; both are retired, and n8n 3.0 warns while
+  either is set.
+- Ported from n8n-io/terraform-aws-n8n#206: the reserved names in
+  `local.n8n_managed_env_names` that chart 2.0 computes itself are each
+  tagged `[chart]` (the chart rejects the name in an env map too) or
+  `[module]` (only the module's plan-time guard does). Values chart 2.0
+  removed, and fails the render on, are no longer sent:
+  `database.useExternal`, `redis.useExternal`, `taskRunners.nativePythonRunner`
+  and `taskRunners.broker.listenAddress`. The chart's `s3` block is not sent at
+  all, because `s3.enabled` already defaults to false.
+- Ported from n8n-io/terraform-aws-n8n#206: docs follow the chart. `n8n_webhook_hpa_*`
+  descriptions no longer promise a `behavior` block on the chart's own HPA:
+  the chart's template has none, so
+  `n8n_webhook_hpa_scale_up_stabilization_window_seconds` takes effect only on
+  the HPA this module creates on the KEDA path, as it always did.
+  `docs/helm-chart-coverage.md` is rewritten against chart `2.0.0`.
+- Ported from n8n-io/terraform-aws-n8n#206: the chart checks follow chart 2.0.
+  `tests/scripts/check-n8n-chart.sh` is rewritten for the ConfigMap env model
+  (each scenario renders once, and the assertions read the rendered
+  ConfigMaps and Deployments), asserts that no container gets one variable
+  from two sources, and re-measures the `[chart]` and `[module]` tags on
+  `local.n8n_managed_env_names`, so a chart bump cannot leave a stale tag.
+  `check-n8n-chart.sh`, `check-helm-chart-coverage.sh` and
+  `chart-values-diff.sh` accept `N8N_CHART_DIR` to use a local chart.
+  `tests/scripts/smoke-test.sh` runs a JavaScript Code node, and a Python
+  one unless the launcher config lists no Python runner or
+  `SMOKE_SKIP_PYTHON=true`, on the workers' runner sidecar, which exercises the
+  task runner token. `scripts/check-inputs-reach-workload.py` recognizes names
+  emitted as map keys (`NAME = ...`). The smoke test also retries deleting its
+  workflow: n8n 3.x unpublishes asynchronously, so a delete right after the
+  deactivate can answer 409, which used to leave `__smoke-test__` behind while
+  the script reported it deleted.
+- Ported from n8n-io/terraform-aws-n8n#224: **The n8n Helm release is no longer
+  atomic by default.** See `n8n_helm_atomic` under Added.
+  `docs/troubleshooting.md` and `docs/postgresql-tls.md` now describe both
+  settings.
+- Ported from n8n-io/terraform-aws-n8n#224: **`n8n_task_runner_timeout` now
+  defaults to `null`** (was `300`). The module then sends no
+  `N8N_RUNNERS_TASK_TIMEOUT`, and n8n's own default applies: 60 seconds on
+  n8n 3.x. Set `300` to keep the old limit. When it is set, the value goes to
+  both `env.shared` and `env.taskRunner`, because the runner sidecar applies
+  the limit too and `env.shared` does not reach it.
+
 ## [0.5.1], Live-validation follow-ups
 
 Documentation only: no input, output, resource or default changes, so
@@ -1121,7 +1399,7 @@ refuse), a backup story for CNPG (`cnpg_backup`, `cnpg_plugins`,
 PostgreSQL 18), the chart's NetworkPolicy as a typed input, and a fix sweep
 (#35-#53) for inputs that never reached the chart. Minor rather than patch,
 because the defaults moved: the n8n image tag is now pinned, the main rolls
-by Recreate, and a fresh CNPG cluster runs PostgreSQL 18 — each a change an
+by Recreate, and a fresh CNPG cluster runs PostgreSQL 18, each a change an
 existing deployment must read about before taking. Every headline claim in
 this release has since been validated live against a real cluster; the
 comments and descriptions cite what was observed.
@@ -1162,7 +1440,7 @@ comments and descriptions cite what was observed.
   connecting address is always the controller's, so trusting no
   `X-Forwarded-For` entry makes every request look like it came from one host
   and quietly defeats IP allowlists and anything else keyed on the client
-  address — invisibly, since n8n logs no per-request source IP.
+  address, invisibly, since n8n logs no per-request source IP.
 
   The check reads whether an Ingress is really rendered rather than
   `create_ingress` alone, because `n8n_extra_helm_values` is merged last and

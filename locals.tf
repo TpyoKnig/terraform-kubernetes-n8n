@@ -56,42 +56,25 @@ locals {
     "/webhook-waiting-telegram",
   ]
 
-  # The prefixes the chart's own webhook Ingress
-  # (templates/ingress-webhook.yaml) hardcodes, as of chart 1.21.0. It has
-  # never routed the two HITL callbacks, so those always land in
-  # n8n_unrouted_webhook_prefixes below. /mcp/ is conditional: chart 1.16.0
-  # added it (n8n_chart_routes_mcp), and n8n_chart_version accepts any older
-  # version too, where the chart hardcoded only the first four and left /mcp
-  # unrouted (confirmed live against chart 1.10.0, see
-  # k8s_webhook_ingress_block's comment below). Whatever this list leaves
-  # out, kubernetes_ingress_v1.n8n_webhook_supplementary (n8n.tf) routes.
-  # Re-check the fixed four on every chart bump:
-  # tests/scripts/check-n8n-chart.sh fails when the template disagrees.
-  n8n_chart_routed_webhook_prefixes = concat(
-    ["/webhook", "/webhook-waiting", "/form", "/form-waiting"],
-    local.n8n_chart_routes_mcp ? ["/mcp"] : [],
-  )
-
-  # Whether the pinned chart's webhook Ingress routes /mcp/ itself (added in
-  # 1.16.0; see k8s_webhook_ingress_block's comment). Same prerelease
-  # handling as n8n_chart_renders_postgres_ssl_enabled below, and the same
-  # reasoning for which way to fail: a prerelease cannot be verified against
-  # this table, so it is treated as chart-side-unrouted (false), which makes
-  # the supplementary Ingress route /mcp too. Routing it twice is harmless;
-  # a chart that already routes it while this local says it does not would
-  # also just be a harmless duplicate rule, but a chart that does not route
-  # it while this local says it does would leave MCP Server Trigger URLs
-  # unrouted, the failure this module exists to avoid.
-  n8n_chart_routes_mcp = strcontains(split("+", var.n8n_chart_version)[0], "-") ? false : (
-    tonumber(local.n8n_chart_version_parts[0]) > 1 ? true : (
-      tonumber(local.n8n_chart_version_parts[0]) < 1 ? false : tonumber(local.n8n_chart_version_parts[1]) >= 16
-    )
-  )
+  # The prefixes the chart's own webhook Ingress hardcodes
+  # (templates/ingress-webhook.yaml, through the n8n.webhookPaths helper), as of
+  # chart 2.0.0. It has never routed the two HITL callbacks, so those always
+  # land in n8n_unrouted_webhook_prefixes below. Whatever this list leaves out,
+  # kubernetes_ingress_v1.n8n_webhook_supplementary (n8n.tf) routes. Re-check
+  # the five on every chart bump: tests/scripts/check-n8n-chart.sh fails when
+  # the template disagrees.
+  n8n_chart_routed_webhook_prefixes = ["/webhook", "/webhook-waiting", "/form", "/form-waiting", "/mcp"]
 
   n8n_unrouted_webhook_prefixes = sort(setsubtract(
     local.n8n_webhook_path_prefixes,
     local.n8n_chart_routed_webhook_prefixes,
   ))
+
+  # Major and minor of n8n_chart_version. n8n_chart_version's validation
+  # guarantees both are numeric, and split("+") drops build metadata. Kept as
+  # a named local for the chart-version gates (scaling.tf's capacity model
+  # reads it to decide which pods carry a task runner sidecar).
+  n8n_chart_version_parts = split(".", split("+", var.n8n_chart_version)[0])
 
 
   # -- Redis connection coordinates --------------------------------------------
@@ -133,12 +116,13 @@ locals {
 
   # ── n8n service account ────────────────────────────────────────────────────
   # The chart creating its own ServiceAccount is the arrangement we want, with
-  # one exception: neither chart 1.10.0 nor 1.11.0 renders imagePullSecrets
-  # anywhere, not on the pod spec and not on the ServiceAccount, so a private
-  # registry has no way in through chart values. Attaching the secrets to the
-  # account the pods already run as is the remaining lever, and the chart
+  # one exception: a private registry. Attaching the pull secrets to the account
+  # the pods already run as is the lever the module pulls, and the chart
   # supports it: serviceAccount.create = false with an externally managed name
   # is documented in its own values.yaml, naming Terraform as the example.
+  # Chart 2.0 also has a top-level imagePullSecrets value that renders onto every
+  # pod spec; the module keeps the ServiceAccount route for the deployments that
+  # already use it, since switching would recreate the account for no gain.
   #
   # So the module takes the account over, but only when there is something to
   # attach. With the default empty list the chart keeps creating it and nothing
@@ -272,52 +256,91 @@ locals {
     readOnly  = true
   } : null
 
-  n8n_ca_bundle_env = local.n8n_extra_ca_enabled ? [
-    { name = "NODE_EXTRA_CA_CERTS", value = "/etc/n8n-certs/ca-bundle.crt" },
-  ] : []
+  n8n_ca_bundle_env = local.n8n_extra_ca_enabled ? {
+    NODE_EXTRA_CA_CERTS = "/etc/n8n-certs/ca-bundle.crt"
+  } : {}
 
-  # The config.extraEnv entry for CREDENTIALS_OVERWRITE_DATA_FILE, extracted
-  # like the volume/mount pair above so tests/defaults.tftest.hcl can assert
-  # the rendered entry directly.
-  n8n_credentials_overwrite_env = var.n8n_credentials_overwrite_secret_ref == null ? [] : [
-    {
-      name  = "CREDENTIALS_OVERWRITE_DATA_FILE"
-      value = "/etc/n8n/credentials-overwrite/${var.n8n_credentials_overwrite_secret_ref.key}"
+  # The env.shared entry for CREDENTIALS_OVERWRITE_DATA_FILE, extracted like the
+  # volume/mount pair above so tests/defaults.tftest.hcl can assert the rendered
+  # entry directly.
+  n8n_credentials_overwrite_env = var.n8n_credentials_overwrite_secret_ref == null ? {} : {
+    CREDENTIALS_OVERWRITE_DATA_FILE = "/etc/n8n/credentials-overwrite/${var.n8n_credentials_overwrite_secret_ref.key}"
+  }
+
+  # N8N_OTEL_EXPORTER_OTLP_HEADERS for env.shared: a secretKeyRef reference when
+  # n8n_otel_exporter_otlp_headers_secret_ref is set (chart 2.0 renders it into
+  # each container's explicit env list, never the env ConfigMap), the literal
+  # n8n_otel_exporter_otlp_headers otherwise, or nothing. The two inputs are
+  # mutually exclusive (validation on the _secret_ref variable), and two
+  # arguments of one merge() because a conditional cannot unify the string and
+  # the {secretKeyRef} object.
+  n8n_otel_headers_env = merge(
+    var.n8n_otel_exporter_otlp_headers_secret_ref == null ? {} : {
+      N8N_OTEL_EXPORTER_OTLP_HEADERS = {
+        secretKeyRef = {
+          name = var.n8n_otel_exporter_otlp_headers_secret_ref.name
+          key  = coalesce(var.n8n_otel_exporter_otlp_headers_secret_ref.key, "headers")
+        }
+      }
     },
-  ]
+    var.n8n_otel_exporter_otlp_headers == null ? {} : { N8N_OTEL_EXPORTER_OTLP_HEADERS = var.n8n_otel_exporter_otlp_headers },
+  )
 
   # ── n8n_extra_env collision guard ──────────────────────────────────────────
-  # config.extraEnv is appended LAST in every n8n container's env list (see the
-  # n8n Helm chart's deployment-*.yaml templates), and Kubernetes resolves
-  # duplicate env names last-wins. So any name a caller passes via
-  # var.n8n_extra_env overrides the value the module or chart set for it. These
-  # two lists are the reserved surface the escape hatch must not touch:
-  # connection, identity, storage, and topology vars whose override
-  # would silently break or hijack the deployment.
+  # local.n8n_env_shared merges var.n8n_extra_env in LAST, and merge() resolves
+  # a duplicate key last-wins, so any name a caller passes via var.n8n_extra_env
+  # would override the value the module set for it in that same merge(): a
+  # silent override the chart cannot see, since by the time env.shared reaches
+  # the chart it is one Terraform-resolved map with no trace of the collision.
+  # For a name the CHART itself computes from its own values instead (N8N_PORT,
+  # DB_*, QUEUE_*, ...), chart 2.0 catches the collision on its own and fails the
+  # Helm render (n8n.validateEnv in templates/_env.tpl). This guard exists so
+  # that failure surfaces at `terraform plan` instead, with a message naming the
+  # dedicated module input to use. These two lists are the reserved surface the
+  # escape hatch must not touch: connection, identity, storage and topology
+  # vars whose override would silently break or hijack the deployment.
   #
-  # Exact names: set by the module in config.extraEnv / the n8n secret, plus the
+  # Exact names: set by the module in env.shared / the n8n secret, plus the
   # chart-rendered identity/topology/storage vars not covered by a prefix below.
-  # Keep in sync with the extraEnv block in n8n.tf and the chart values the
-  # module sets (database/redis/s3/secretRefs).
+  # Keep in sync with local.n8n_env_shared above and the chart values the module
+  # sets (database/redis/secretRefs/webhook/editor/executions).
+  #
+  # Each exact name carries a tag saying what else would catch a caller setting
+  # it, measured against chart 2.0.0 by setting the name in env.shared on top of
+  # the module's default values and running `helm template`:
+  #   [chart]  chart 2.0.0's n8n.validateEnv also rejects it, because the chart
+  #            computes the name itself. This guard moves the failure from
+  #            apply to plan and names the module input to use.
+  #   [module] the chart accepts it. The module writes it into env.shared
+  #            itself, so merge() would let the caller's value win with no
+  #            error anywhere, or it owns a setting the module builds
+  #            elsewhere. This guard is the only protection.
+  # tests/scripts/check-n8n-chart.sh (task chart-check) re-measures every tag on
+  # each run and fails when one is wrong or missing, so a chart bump cannot leave
+  # a stale tag behind. A [chart] name the chart stops computing becomes
+  # [module] if the module writes it, or a candidate for removal if nothing
+  # does. N8N_PROXY_HOPS and EXECUTIONS_TIMEOUT are [chart] only under some
+  # values (their tags say when). The conditional names after the list are all
+  # [module], except N8N_CONCURRENCY_PRODUCTION_LIMIT with n8n_worker_concurrency
+  # set, which the chart rejects as well.
   n8n_managed_env_names = concat([
-    # Set by the module in config.extraEnv or the n8n secret.
-    "N8N_ENCRYPTION_KEY",
-    "N8N_LOG_LEVEL",
-    "N8N_LOG_OUTPUT",
+    # Set by the module in env.shared or the n8n secret.
+    "N8N_ENCRYPTION_KEY", # [chart]
+    "N8N_LOG_LEVEL",      # [module]
+    "N8N_LOG_OUTPUT",     # [module]
     # All three are set together by n8n_metrics_enabled, so all three are
     # reserved. Listing only N8N_METRICS left the other two appendable: a
     # caller could put N8N_METRICS_INCLUDE_QUEUE_METRICS in n8n_extra_env and
-    # the module rendered the name twice in one container's env list, which is
-    # the silent last-wins override this list exists to prevent. There is no
-    # N8N_METRICS_ prefix entry because the remaining N8N_METRICS_INCLUDE_*
-    # groups are genuinely the caller's to set.
-    "N8N_METRICS",
-    "N8N_METRICS_INCLUDE_QUEUE_METRICS",
-    "N8N_METRICS_INCLUDE_CACHE_METRICS",
-    "N8N_REINSTALL_MISSING_PACKAGES",
-    "N8N_COMMUNITY_PACKAGES_PREVENT_LOADING",
-    "N8N_COMMUNITY_PACKAGES_REGISTRY",
-    "N8N_CUSTOM_EXTENSIONS",
+    # silently replace the module's value, which is the override this list
+    # exists to prevent. There is no N8N_METRICS_ prefix entry because the
+    # remaining N8N_METRICS_INCLUDE_* groups are genuinely the caller's to set.
+    "N8N_METRICS",                            # [module]
+    "N8N_METRICS_INCLUDE_QUEUE_METRICS",      # [module]
+    "N8N_METRICS_INCLUDE_CACHE_METRICS",      # [module]
+    "N8N_REINSTALL_MISSING_PACKAGES",         # [module]
+    "N8N_COMMUNITY_PACKAGES_PREVENT_LOADING", # [module]
+    "N8N_COMMUNITY_PACKAGES_REGISTRY",        # [module]
+    "N8N_CUSTOM_EXTENSIONS",                  # [module]
     # Owned by redis_key_prefix, which is the single source of truth for the
     # Redis namespace: it sets this, the chart's redis.prefix (QUEUE_BULL_PREFIX)
     # and the KEDA ScaledObject's listName together. QUEUE_BULL_PREFIX is
@@ -325,75 +348,96 @@ locals {
     # halves could be set independently, leaving n8n's pub/sub channel and
     # Bull's job keys under different namespaces, and KEDA watching a list
     # nothing writes to.
-    "N8N_REDIS_KEY_PREFIX",
-    # Owned by the four "n8n defaults scheduled to change" inputs. Listed even
-    # though three of them are only emitted when set: an extraEnv override would
-    # move a limit the module deliberately leaves to n8n, or unpin the task
-    # timeout the module deliberately pins, without the input saying so.
+    "N8N_REDIS_KEY_PREFIX", # [module]
+    # Owned by the four "n8n defaults that n8n 3.0 changed" inputs. Listed even
+    # though each is only emitted when set: an env.shared override would move a
+    # limit the module deliberately leaves to n8n without the input saying so.
     # N8N_RUNNERS_TASK_TIMEOUT is already covered by the N8N_RUNNERS_ prefix
     # below and is not repeated here.
-    "N8N_UNVERIFIED_PACKAGES_ENABLED",
-    "N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES",
-    "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES",
-    # Chart-rendered env var name moved from WEBHOOK_URL to N8N_WEBHOOK_URL at
-    # chart 1.16.0 (n8n deprecated WEBHOOK_URL as of n8n 2.35.0, an alias of
-    # N8N_WEBHOOK_URL since 2.30.0); n8n_image_tag's pinned default (2.49.6) is
-    # past that deprecation either way. Reserved under the new name, since
-    # that is what both the chart's single-host path and this module's own
-    # split-ingress injection below now render.
-    "N8N_WEBHOOK_URL",
-    # Owned by n8n_proxy_hops, which renders it on every path. Unreserved, the
-    # module wrote it whenever create_ingress was true while n8n_extra_env
-    # would still accept a second entry of the same name, and two entries in
-    # one env list is the duplicate that wedges the next helm upgrade.
-    "N8N_PROXY_HOPS",
+    "N8N_UNVERIFIED_PACKAGES_ENABLED",                  # [module]
+    "N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES", # [module]
+    "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES",             # [module]
+    # Chart-owned since chart 2.0 (webhook.url and editor.url, always set by
+    # the module, see k8s_values_webhook), where earlier charts left them to
+    # the module on a split ingress. n8n deprecated WEBHOOK_URL as of n8n
+    # 2.35.0 (an alias of N8N_WEBHOOK_URL since 2.30.0); it is not listed
+    # because n8n_image_tag's pinned default (3.4.1) is past that, and chart 2.x
+    # needs n8n 3.x.
+    "N8N_WEBHOOK_URL",     # [chart]
+    "N8N_EDITOR_BASE_URL", # [chart]
+    # Owned by n8n_proxy_hops, which renders it on every path: through env.shared
+    # when no Ingress or route is rendered, and through chartEnvOverrides and
+    # env.worker when the chart computes it itself (see
+    # local.n8n_chart_sets_proxy_hops). Unreserved, a caller's second entry of
+    # the same name silently replaces the module's, or fails the render.
+    "N8N_PROXY_HOPS", # [chart] with an Ingress or route (the default), else [module]
     # Owned by n8n_payload_size_max, which renders it on every path when set
     # and derives the Ingress proxy-body-size annotation from the same value.
-    "N8N_PAYLOAD_SIZE_MAX",
-    "N8N_TEMPLATES_ENABLED",
-    "N8N_PERSONALIZATION_ENABLED",
-    "N8N_OTEL_ENABLED",
-    "N8N_OTEL_EXPORTER_OTLP_ENDPOINT",
-    "N8N_OTEL_EXPORTER_OTLP_HEADERS",
-    "N8N_OTEL_EXPORTER_SERVICE_NAME",
-    "N8N_OTEL_TRACES_SAMPLE_RATE",
-    "N8N_OTEL_TRACES_INCLUDE_NODE_SPANS",
-    "N8N_OTEL_TRACES_INJECT_OUTBOUND",
-    "N8N_OTEL_TRACES_PRODUCTION_ONLY",
+    "N8N_PAYLOAD_SIZE_MAX",               # [module]
+    "N8N_TEMPLATES_ENABLED",              # [module]
+    "N8N_PERSONALIZATION_ENABLED",        # [module]
+    "N8N_OTEL_ENABLED",                   # [module]
+    "N8N_OTEL_EXPORTER_OTLP_ENDPOINT",    # [module]
+    "N8N_OTEL_EXPORTER_OTLP_HEADERS",     # [module]
+    "N8N_OTEL_EXPORTER_SERVICE_NAME",     # [module]
+    "N8N_OTEL_TRACES_SAMPLE_RATE",        # [module]
+    "N8N_OTEL_TRACES_INCLUDE_NODE_SPANS", # [module]
+    "N8N_OTEL_TRACES_INJECT_OUTBOUND",    # [module]
+    "N8N_OTEL_TRACES_PRODUCTION_ONLY",    # [module]
     # Owned by var.n8n_execution_data_storage_mode, which only accepts "database"
-    # and so emits nothing. Listed anyway: an extraEnv override would flip
+    # and so emits nothing. Listed anyway: an env.shared override would flip
     # execution data onto object storage the module has not configured, without
     # the input saying so, and every pod then refuses to start.
-    "N8N_EXECUTION_DATA_STORAGE_MODE",
+    "N8N_EXECUTION_DATA_STORAGE_MODE", # [module]
     # Rendered by the chart from module values (identity, topology, storage).
     # DB_*, QUEUE_* and N8N_RUNNERS_* are covered by n8n_managed_env_prefixes.
-    "EXECUTIONS_MODE",
-    "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS",
+    # OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS is retired: chart 2.0 no longer sets
+    # it and n8n 3.0 always runs manual executions on workers in queue mode, so
+    # it only brings back the deprecation warning n8n logs while it is set.
+    "EXECUTIONS_MODE",                      # [chart]
+    "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS", # [module]
     # Owned by the four n8n_executions_data_save_* inputs, which the chart
     # renders unconditionally from executions.data.*. No EXECUTIONS_DATA_SAVE_
     # prefix exists in n8n_managed_env_prefixes (unlike DB_/QUEUE_/
     # N8N_RUNNERS_), so these four exact names are reserved individually
-    # instead; an extraEnv override would duplicate whichever of them the
-    # module already renders, and Kubernetes keeps only the last entry of a
-    # duplicated env name.
-    "EXECUTIONS_DATA_SAVE_ON_SUCCESS",
-    "EXECUTIONS_DATA_SAVE_ON_ERROR",
-    "EXECUTIONS_DATA_SAVE_ON_PROGRESS",
-    "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS",
-    # Owned by the three n8n_pruning_*_interval/_buffer inputs, which the
-    # chart renders only while the corresponding values key is set (see
-    # k8s_values_executions.pruning below). Reserved unconditionally, same
-    # reasoning as the four EXECUTIONS_DATA_SAVE_* names above: an extraEnv
-    # override would duplicate whichever of them the module renders, and
-    # Kubernetes keeps only the last entry of a duplicated env name.
-    "EXECUTIONS_DATA_HARD_DELETE_BUFFER",
-    "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL",
-    "EXECUTIONS_DATA_PRUNE_SOFT_DELETE_INTERVAL",
+    # instead; an env.shared entry would fail the chart's render.
+    "EXECUTIONS_DATA_SAVE_ON_SUCCESS",        # [chart]
+    "EXECUTIONS_DATA_SAVE_ON_ERROR",          # [chart]
+    "EXECUTIONS_DATA_SAVE_ON_PROGRESS",       # [chart]
+    "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS", # [chart]
+    # Computed by chart 2.0 from the module's executions.timeout,
+    # executions.timeoutMax and executions.pruning values (see
+    # k8s_values_executions), so n8n.validateEnv fails the render on an
+    # env.shared duplicate. The chart skips EXECUTIONS_TIMEOUT while the timeout
+    # is -1, but each name here has a dedicated input or a module-fixed value,
+    # so all are reserved unconditionally, the same as the four
+    # EXECUTIONS_DATA_SAVE_* names above:
+    #   - EXECUTIONS_TIMEOUT / _MAX: n8n_execution_timeout / _max.
+    #   - EXECUTIONS_DATA_MAX_AGE / _PRUNE_MAX_COUNT: n8n_pruning_max_age /
+    #     n8n_pruning_max_count.
+    #   - EXECUTIONS_DATA_PRUNE: n8n_pruning_enabled.
+    #   - EXECUTIONS_DATA_HARD_DELETE_BUFFER and
+    #     EXECUTIONS_DATA_PRUNE_{HARD,SOFT}_DELETE_INTERVAL: the three
+    #     n8n_pruning_hard_delete_buffer / _hard_delete_interval /
+    #     _soft_delete_interval inputs, which fall back to the chart's own
+    #     defaults (1 h buffer, 15 min and 60 min intervals) while null.
+    "EXECUTIONS_TIMEOUT",                         # [chart], but [module] while n8n_execution_timeout = -1
+    "EXECUTIONS_TIMEOUT_MAX",                     # [chart]
+    "EXECUTIONS_DATA_PRUNE",                      # [chart]
+    "EXECUTIONS_DATA_MAX_AGE",                    # [chart]
+    "EXECUTIONS_DATA_PRUNE_MAX_COUNT",            # [chart]
+    "EXECUTIONS_DATA_HARD_DELETE_BUFFER",         # [chart]
+    "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL", # [chart]
+    "EXECUTIONS_DATA_PRUNE_SOFT_DELETE_INTERVAL", # [chart]
+    # Computed by chart 2.0 on every n8n container from
+    # config.deploymentArtifact (default "helm-chart/<chart version>"), which
+    # this module does not set. Tells n8n's telemetry which artefact installed
+    # it; an env.shared duplicate fails the render.
+    "N8N_DEPLOYMENT_ARTIFACT", # [chart]
     # Reserved because the module sets them from n8n_binary_data_mode and
-    # n8n_binary_data_path, not because the chart renders them: chart 1.10.0
-    # emits them only from the "n8n.s3Env" helper (_environment-helpers.tpl:7),
-    # gated on .Values.s3.enabled, which k8s_values_s3_off pins false with no
-    # input to turn it on.
+    # n8n_binary_data_path, not because the chart renders them: chart 2.0 emits
+    # the mode only with s3.enabled, which the module leaves at the chart's
+    # default false with no input to turn it on.
     #
     # They were unreserved for a stretch, because before those inputs existed
     # n8n_extra_env was the only way to reach the setting a caller needs. That
@@ -403,49 +447,81 @@ locals {
     # which is per-pod local disk in a queue-mode deployment and loses payloads
     # without an error anywhere. One door now, and it is the checked one. See
     # docs/operations.md → "Shared storage across the pods".
-    "N8N_DEFAULT_BINARY_DATA_MODE",
-    "N8N_STORAGE_PATH",
-    "N8N_HOST",
-    "N8N_PORT",
-    "N8N_PROTOCOL",
-    # Chart-rendered on a single host, module-rendered on a split ingress --
-    # reserved either way, because the two halves have to agree. See
-    # k8s_split_ingress_urls.
-    "N8N_EDITOR_BASE_URL",
-    "N8N_DISABLE_PRODUCTION_MAIN_PROCESS",
-    "N8N_NATIVE_PYTHON_RUNNER",
-    "TZ",
+    "N8N_DEFAULT_BINARY_DATA_MODE", # [module]
+    "N8N_STORAGE_PATH",             # [module]
+    # N8N_HOST and N8N_PROTOCOL are deliberately absent, unlike chart 1.x:
+    # kubernetes_secret.n8n (n8n.tf) still carries both for a rollback to a
+    # chart 1.x release, but chart 2.0 never reads them from it or from
+    # anywhere else, so no n8n container receives them from the module or the
+    # chart. n8n falls back to them only when N8N_WEBHOOK_URL and
+    # N8N_EDITOR_BASE_URL are both unset, which they never are here
+    # (webhook.url and editor.url are always set). Both names are free for a
+    # caller to use through n8n_extra_env.
+    #
+    # N8N_PORT stays reserved: the chart sets it on every n8n process
+    # (service.port), so an env.shared override fails the chart's own render.
+    "N8N_PORT",                            # [chart]
+    "N8N_DISABLE_PRODUCTION_MAIN_PROCESS", # [chart]
+    # Retired with n8n 3.0 and chart 2.0.0: the runner image decides whether
+    # Python runs, and n8n no longer reads this name (see
+    # n8n_task_runner_python_enabled). Rejected so it cannot bring the
+    # deprecation warning back.
+    "N8N_NATIVE_PYTHON_RUNNER", # [module]
+    "TZ",                       # [chart]
     # Owned by n8n_timezone alongside TZ: the chart renders TZ from
-    # config.timezone, and the module emits this one in extraEnv because
+    # config.timezone, and the module emits this one in env.shared because
     # Schedule Triggers read it and no chart template renders it. One input,
     # two names, both reserved so they cannot disagree.
-    "GENERIC_TIMEZONE",
-    "N8N_DISABLED_MODULES",
+    "GENERIC_TIMEZONE",     # [module]
+    "N8N_DISABLED_MODULES", # [module]
+    # Computed by chart 2.0 from redis.worker.timeout (n8n_termination_grace_period).
+    # Unlike the three QUEUE_WORKER_* names, whose ConfigMap entries only
+    # appear when their own redis.worker.* value is set, this one always
+    # renders (it is gated only on queueMode.enabled, which this module always
+    # sets). Chart 2.0 fails the render outright if an env map also sets it;
+    # this guard moves that failure to plan time.
+    "N8N_GRACEFUL_SHUTDOWN_TIMEOUT", # [chart]
     # Owned by n8n_smtp, which renders the family when set. The exact names
     # rather than an N8N_SMTP_ prefix, so the OAuth pair the input does not
     # model (N8N_SMTP_OAUTH_*) stays reachable through n8n_extra_env.
-    "N8N_EMAIL_MODE",
-    "N8N_SMTP_HOST",
-    "N8N_SMTP_PORT",
-    "N8N_SMTP_SSL",
-    "N8N_SMTP_STARTTLS",
-    "N8N_SMTP_SENDER",
-    "N8N_SMTP_USER",
-    "N8N_SMTP_PASS",
+    "N8N_EMAIL_MODE",    # [module]
+    "N8N_SMTP_HOST",     # [module]
+    "N8N_SMTP_PORT",     # [module]
+    "N8N_SMTP_SSL",      # [module]
+    "N8N_SMTP_STARTTLS", # [module]
+    "N8N_SMTP_SENDER",   # [module]
+    "N8N_SMTP_USER",     # [module]
+    "N8N_SMTP_PASS",     # [module]
     # Owned by n8n_diagnostics_enabled, emitted only when set. Reserved
-    # anyway: an extraEnv override would flip telemetry without the input
+    # anyway: an env.shared override would flip telemetry without the input
     # saying so.
-    "N8N_DIAGNOSTICS_ENABLED",
+    "N8N_DIAGNOSTICS_ENABLED", # [module]
     ],
     # NODE_OPTIONS is reserved ONLY while n8n_node_max_old_space_size_mb is
     # set, unlike every entry above. It is a whole flag STRING rather than a
-    # single setting: when the module emits it, a caller entry would replace
-    # the module's --max-old-space-size wholesale rather than merge with it,
-    # which is the collision this guard exists to prevent while that override
-    # is in force. With the input null the module emits nothing, there is no
-    # value to clobber, and a caller passing NODE_OPTIONS for unrelated flags
-    # is doing something legitimate this module has no business rejecting.
+    # single setting, and the chart never computes it itself, so there is
+    # nothing for n8n.validateEnv to catch: this guard is the only protection.
+    # When the module emits it, a caller entry would replace the module's
+    # --max-old-space-size wholesale rather than merge with it, silently
+    # unpinning the ceiling the input says is in force. With the input null the
+    # module emits nothing, there is no value to clobber, and a caller passing
+    # NODE_OPTIONS for unrelated flags is doing something legitimate this
+    # module has no business rejecting.
     var.n8n_node_max_old_space_size_mb != null ? ["NODE_OPTIONS"] : [],
+    # N8N_CONCURRENCY_PRODUCTION_LIMIT is reserved ONLY while a clash is
+    # possible, the same conditional pattern as NODE_OPTIONS above. Two cases:
+    # (1) n8n_execution_concurrency_limit != -1, where the module sets the name
+    # itself in env.worker (chart 2.0.0 removed
+    # executions.concurrency.productionLimit), so a caller entry in env.shared
+    # would be shadowed on workers and give mains and webhook processors a
+    # different value; and (2) n8n_worker_concurrency set, where the chart fails
+    # the render whenever queueMode.workerConcurrency and a caller-supplied
+    # N8N_CONCURRENCY_PRODUCTION_LIMIT both reach a worker (the chart's
+    # worker-concurrency validation walks n8n.userEnv, not just n8n.chartEnv),
+    # which would otherwise surface at apply instead of here at plan. With both
+    # at their defaults (-1 and null) nothing collides, so the name stays usable
+    # for a caller who wants a limit on mains and webhook processors too.
+    (var.n8n_worker_concurrency != null || var.n8n_execution_concurrency_limit != -1) ? ["N8N_CONCURRENCY_PRODUCTION_LIMIT"] : [],
   )
 
   # Whole env-var families the module/chart owns, matched by prefix so the guard
@@ -608,19 +684,20 @@ locals {
   k8s_redis_secret_name         = local.valkey_enabled ? local.valkey_secret_name : (var.redis_auth_token_secret_ref == null ? "n8n-redis-secret" : var.redis_auth_token_secret_ref.name)
   k8s_redis_secret_password_key = local.valkey_enabled ? "redis-password" : (local.redis_auth_token_secret_ref_key != null ? local.redis_auth_token_secret_ref_key : "password")
 
-  # ── k8s-backend Helm values assembly (chart 1.10.0 schema) ─────────────────
+  # ── k8s-backend Helm values assembly (chart 2.0 schema) ────────────────────
   # Ported from the fold-in of platforms/kubernetes/locals.tf. Every fragment
   # below is merged into local.k8s_values_final and only referenced from
-  # helm_release.n8n (n8n.tf), so these
-  # locals are evaluated to a value that never reaches a resource.
+  # helm_release.n8n (n8n.tf). Chart 2.0 validates the tree against its
+  # values.schema.json and rejects any key it does not know, so a retired key
+  # fails the install instead of being ignored: tests/scripts/check-n8n-chart.sh
+  # renders this tree through the pinned chart to prove none is left.
 
 
   # repository and tag are both omitted when unset so the chart's own values
-  # apply: docker.n8n.io/n8nio/n8n at the chart's own appVersion (before
-  # chart 1.12.0, the floating `stable` tag instead). Setting repository is
-  # the supported path for an image with community nodes baked in; the check
-  # block in n8n.tf refuses it without an explicit tag, because a custom
-  # repository almost never publishes a tag matching the pinned chart's
+  # apply: docker.n8n.io/n8nio/n8n at the chart's own appVersion. Setting
+  # repository is the supported path for an image with community nodes baked
+  # in; the check block in n8n.tf refuses it without an explicit tag, because a
+  # custom repository almost never publishes a tag matching the pinned chart's
   # appVersion.
   k8s_values_image = {
     image = merge(
@@ -630,29 +707,41 @@ locals {
     )
   }
 
-  # secretRefs.existingSecret names the one Secret the chart's coreSecretsEnv
-  # helper reads N8N_ENCRYPTION_KEY / N8N_HOST / N8N_PORT / N8N_PROTOCOL from:
+  # secretRefs.existingSecret names the Secret the chart's n8n.secretEnv helper
+  # (templates/_env.tpl) reads N8N_ENCRYPTION_KEY from, by that one key name:
   # the module-owned Secret in n8n.tf (kubernetes_secret.n8n), or the caller's
-  # own Secret when n8n_encryption_key_secret_ref names one. On that path the
-  # module Secret is count-gated to zero, so the name here has to follow the
-  # gate: pointing the chart at "n8n-secrets" while not creating it left every
-  # pod stuck in CreateContainerConfigError on a Secret that did not exist,
-  # while the Secret the caller actually wrote was never read. The one caller
-  # the bug spared was one whose own Secret was itself named "n8n-secrets",
-  # where the hardcoded name happened to resolve to the right object.
+  # own Secret when n8n_encryption_key_secret_ref names one. Chart 1.x read four
+  # keys from it (N8N_HOST, N8N_PORT and N8N_PROTOCOL besides); chart 2.0 reads
+  # only this one, and takes the task runner token from a Secret of its own (see
+  # k8s_values_task_runners). On the caller's path the module Secret is
+  # count-gated to zero, so the name here has to follow the gate: pointing the
+  # chart at "n8n-secrets" while not creating it left every pod stuck in
+  # CreateContainerConfigError on a Secret that did not exist, while the Secret
+  # the caller actually wrote was never read. The one caller the bug spared was
+  # one whose own Secret was itself named "n8n-secrets", where the hardcoded
+  # name happened to resolve to the right object.
   k8s_values_secret_refs = {
     secretRefs = {
       existingSecret = var.n8n_encryption_key_secret_ref != null ? var.n8n_encryption_key_secret_ref.name : "n8n-secrets"
     }
   }
 
+  # workerConcurrency is omitted while n8n_worker_concurrency is null, which
+  # matches the chart's own default (empty, so workers start without a
+  # --concurrency flag and use n8n's default of 10). There is no
+  # workerExtraEnv: chart 2.0 removed it in favour of env.worker, and the
+  # N8N_CONCURRENCY_PRODUCTION_LIMIT that n8n_execution_concurrency_limit sets
+  # travels there (local.n8n_env_worker). n8n_execution_concurrency_limit's
+  # cross-check keeps the two from ever reaching one worker together: chart 2.0
+  # fails the render when they do.
   k8s_values_queue_mode = {
-    queueMode = {
-      enabled            = true
-      workerReplicaCount = var.n8n_worker_keda_min_replicas
-      workerConcurrency  = var.n8n_worker_concurrency
-      workerExtraEnv     = []
-    }
+    queueMode = merge(
+      {
+        enabled            = true
+        workerReplicaCount = var.n8n_worker_keda_min_replicas
+      },
+      var.n8n_worker_concurrency == null ? {} : { workerConcurrency = var.n8n_worker_concurrency },
+    )
   }
 
   k8s_values_replicas = {
@@ -664,33 +753,10 @@ locals {
       enabled                                = true
       replicaCount                           = var.n8n_webhook_hpa_min_replicas
       disableProductionWebhooksOnMainProcess = true
-      extraEnv                               = []
     }
   }
 
-  # ── PostgreSQL SSL: CA delivery and the chart-version collision it dodges ──
-  # Major and minor only; n8n_chart_version's validation guarantees both are
-  # numeric.
-  n8n_chart_version_parts = split(".", split("+", var.n8n_chart_version)[0])
-
-  # True only when the pinned chart is known to render DB_POSTGRESDB_SSL_ENABLED
-  # from database.ssl.enabled: upstream fixed this at chart 1.15.0
-  # (n8n-io/n8n-hosting#175; earlier charts rendered DB_POSTGRESDB_SSL, which
-  # n8n does not read, see the comment on k8s_values_database below). Decided
-  # by the chart version alone, not by the repository host: a mirror has to
-  # serve the exact chart version named by n8n_chart_version (see that
-  # input's description), so a mirrored 1.15 or later renders the entry just
-  # as the upstream one does, and gating on the host would leave a duplicate
-  # entry, the failure that breaks every later helm upgrade, on every mirror.
-  # A prerelease (a SemVer "-" segment) may predate the fix, so it cannot be
-  # verified and keeps the extraEnv entry: the safe failure is a duplicate
-  # "true" entry rather than a missing one.
-  n8n_chart_renders_postgres_ssl_enabled = strcontains(split("+", var.n8n_chart_version)[0], "-") ? false : (
-    tonumber(local.n8n_chart_version_parts[0]) > 1 ? true : (
-      tonumber(local.n8n_chart_version_parts[0]) < 1 ? false : tonumber(local.n8n_chart_version_parts[1]) >= 15
-    )
-  )
-
+  # ── PostgreSQL SSL: CA delivery and the names it makes the chart own ───────
   # Whether the chart's database.ssl.ca value carries the CA. Gated on
   # db_postgresdb_ssl_enabled, not also on db_postgresdb_ssl_reject_unauthorized:
   # a CA with verification off is encrypted but unverified either way, which
@@ -701,17 +767,17 @@ locals {
   # The CA reaches n8n through the chart's own database.ssl.ca value, the one
   # case where this module does use that key (see k8s_values_database below
   # for why it otherwise stays unset). Keeping the CA inside the Helm release
-  # means a failed upgrade's atomic rollback restores the previous CA with the
-  # pods, removing the CA is a Helm-only change with no separate object to
-  # delete first, and the chart's checksum/config annotation rolls the pods
-  # when only the CA changes.
+  # means a failed upgrade's atomic rollback (n8n_helm_atomic) restores the
+  # previous CA with the pods, removing the CA is a Helm-only change with no
+  # separate object to delete first, and the chart's checksum/config annotation
+  # rolls the pods when only the CA changes.
   #
   # rejectUnauthorized is always true here, whatever
   # db_postgresdb_ssl_reject_unauthorized says: the chart renders
   # DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED only when this is false
-  # (_configmap-env.tpl), and the extraEnv block in this file owns that name
-  # unconditionally. Pinning it true here keeps the chart from ever rendering
-  # a second entry under it, whatever the caller's own setting is.
+  # (templates/_env.tpl), and local.n8n_postgres_ssl_env owns that name
+  # unconditionally. Pinning it true here keeps the chart from ever computing
+  # it, whatever the caller's own setting is.
   #
   # trimspace keeps the rendered value stable when the caller's PEM file ends
   # in a newline, so a whitespace-only edit does not roll the pods. The size
@@ -724,6 +790,27 @@ locals {
     }
   } : {}
 
+  # The two Postgres TLS variables, for env.shared. DB_POSTGRESDB_SSL_ENABLED
+  # is kept as an explicit "false" rather than omitted, so the rendered value
+  # states the choice instead of leaning on n8n's default: this is the switch
+  # that matters when the endpoint is an in-cluster pooler terminating SSL on
+  # its own upstream leg. db_postgresdb_ssl_reject_unauthorized defaults to
+  # false, preserving this module's original behavior: an in-cluster CNPG
+  # cluster serves a cert signed by its own per-cluster CA, which Node.js has no
+  # reason to trust by default, and the traffic never leaves the cluster
+  # network.
+  #
+  # DB_POSTGRESDB_SSL_ENABLED is omitted here, not emitted "true", on the one
+  # path where the chart computes it: postgres_ssl_ca_active (a CA is being
+  # delivered through database.ssl) makes database.ssl.enabled true, and chart
+  # 2.0 would fail the render if env.shared named the variable as well. Every
+  # other combination, including SSL on with no CA, keeps the entry here: it is
+  # the only source of that name on every path but that one.
+  n8n_postgres_ssl_env = var.db_postgresdb_ssl_enabled ? merge(
+    local.postgres_ssl_ca_active ? {} : { DB_POSTGRESDB_SSL_ENABLED = "true" },
+    { DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED = tostring(var.db_postgresdb_ssl_reject_unauthorized) },
+  ) : { DB_POSTGRESDB_SSL_ENABLED = "false" }
+
   # Same split as k8s_values_redis below. On the cnpg path the operator owns the
   # endpoint: its rw Service listens on 5432 and initdb creates the database and
   # owner from the cnpg_* inputs. On the external path all three belong to the
@@ -733,47 +820,34 @@ locals {
   k8s_values_database = {
     database = merge(
       {
-        type        = "postgresdb"
-        useExternal = true
-        host        = local.k8s_pg_host
-        port        = local.cnpg_enabled ? 5432 : var.db_port
-        database    = local.cnpg_enabled ? var.cnpg_database_name : var.db_name
-        schema      = "public"
-        user        = local.cnpg_enabled ? var.cnpg_database_owner : var.db_user
+        type     = "postgresdb"
+        host     = local.k8s_pg_host
+        port     = local.cnpg_enabled ? 5432 : var.db_port
+        database = local.cnpg_enabled ? var.cnpg_database_name : var.db_name
+        schema   = "public"
+        user     = local.cnpg_enabled ? var.cnpg_database_owner : var.db_user
         passwordSecret = {
           name = local.k8s_pg_secret_name
           key  = local.k8s_pg_secret_password_key
         }
       },
       # The ssl key is otherwise left unset, deliberately. DB_POSTGRESDB_SSL_ENABLED
-      # and DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED are set through config.extraEnv
-      # in this file (from db_postgresdb_ssl_enabled and
+      # and DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED are set through env.shared
+      # (local.n8n_postgres_ssl_env, from db_postgresdb_ssl_enabled and
       # db_postgresdb_ssl_reject_unauthorized), and the chart's own ssl.enabled
-      # must not ALSO render them, for two independent reasons.
+      # would compute both names as well. Chart 2.0 fails the render when an env
+      # map names a variable the chart computes (n8n.validateEnv), where chart
+      # 1.x rendered a second entry that Kubernetes resolved last-wins and that
+      # wedged every later helm upgrade.
       #
-      # It used to not do what its name suggests. Through chart 1.10.0,
-      # `database.ssl.enabled` rendered DB_POSTGRESDB_SSL
-      # (templates/configmap.yaml:26), and that variable did not exist in
-      # n8n: the product declares its database TLS inputs in
-      # packages/@n8n/config/src/configs/database.config.ts as
-      # DB_POSTGRESDB_SSL_ENABLED, _CA, _CERT, _KEY and _REJECT_UNAUTHORIZED,
-      # verified against n8n 2.35.0, and read nothing named DB_POSTGRESDB_SSL.
-      # Setting the chart key looked like enabling TLS and changed nothing the
-      # product read. Chart 1.16.0 fixed the name (it now renders
-      # DB_POSTGRESDB_SSL_ENABLED), which is why local.postgres_ssl_ca_values
-      # below can lean on it at all, but ssl.enabled stays off here on every
-      # path that is not delivering a CA, for the second, independent reason.
-      #
-      # And its second effect does collide. With `rejectUnauthorized = false`
-      # the chart renders DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED itself, which
-      # this module already emits, a duplicate name in the container's env,
-      # which Kubernetes rejects on every later patch. That is the failure that
-      # once broke every helm upgrade, and its rollback with it.
-      # local.postgres_ssl_ca_values pins rejectUnauthorized = true whenever it
-      # sets ssl.enabled, which keeps the chart's own `if not rejectUnauthorized`
-      # guard (_configmap-env.tpl) from ever firing: config.extraEnv stays the
-      # only source of that name, regardless of what
-      # db_postgresdb_ssl_reject_unauthorized actually says.
+      # Delivering a CA is the one case that needs the chart's ssl block, because
+      # the chart is the only door that carries the PEM into the ConfigMap.
+      # local.postgres_ssl_ca_values pins rejectUnauthorized = true there, so the
+      # chart never computes DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED itself (it
+      # renders that name only when the value is false) and env.shared stays its
+      # only source, whatever db_postgresdb_ssl_reject_unauthorized says. ssl.enabled does
+      # compute DB_POSTGRESDB_SSL_ENABLED, which is why
+      # local.n8n_postgres_ssl_env drops its own entry for that name on that path.
       #
       # local.postgres_ssl_ca_values is {} whenever db_postgresdb_ssl_ca_pem is
       # null or db_postgresdb_ssl_enabled is false, so a deployment that never
@@ -781,6 +855,9 @@ locals {
       # empty map changes nothing. See the comment there, and
       # docs/postgresql-tls.md, for why the CNPG path's own operator-issued CA
       # is not read or wired in automatically.
+      #
+      # No useExternal: chart 2.0 removed database.useExternal (the render fails
+      # on it); database.type alone selects PostgreSQL.
       local.postgres_ssl_ca_values,
     )
   }
@@ -789,22 +866,23 @@ locals {
   # chart manages the credential; on the external path every one of these comes
   # from the caller, and hardcoding them here silently ignored four documented
   # inputs (port, username, TLS and the timeout threshold).
+  #
+  # No useExternal: chart 2.0 removed redis.useExternal (the render fails on
+  # it); queue mode connects to redis.host.
   k8s_values_redis = {
     redis = merge(
       {
-        enabled     = true
-        useExternal = true
-        host        = local.k8s_redis_host
-        port        = local.k8s_redis_port
-        username    = local.valkey_enabled || local.redis_username_value == null ? "" : local.redis_username_value
-        database    = 0
+        enabled  = true
+        host     = local.k8s_redis_host
+        port     = local.k8s_redis_port
+        username = local.valkey_enabled || local.redis_username_value == null ? "" : local.redis_username_value
+        database = 0
 
         # The chart's only use of redis.worker.timeout is to render
-        # N8N_GRACEFUL_SHUTDOWN_TIMEOUT (templates/configmap.yaml), in seconds,
-        # which is exactly what this input means. Set through the chart's own
-        # key rather than appended to config.extraEnv: the chart already emits
-        # that name from its ConfigMap, and a second entry with the same name
-        # makes every later helm upgrade fail. See the note on webhook.url.
+        # N8N_GRACEFUL_SHUTDOWN_TIMEOUT (templates/_env.tpl), in seconds, which
+        # is exactly what this input means. It has to go through the chart's own
+        # key: the chart computes that name itself and fails the render if an
+        # env map names it as well.
         #
         # lockDuration, lockRenewTime and stalledInterval are merged in
         # conditionally, same reasoning: the chart renders
@@ -840,47 +918,60 @@ locals {
           key  = local.k8s_redis_secret_password_key
         }
       } : {},
-      # Sets QUEUE_BULL_PREFIX (configmap.yaml's `if .Values.redis.prefix`
-      # guard omits it entirely when unset, so Bull's own "bull" default
-      # applies exactly as before on the null path). The matching
-      # N8N_REDIS_KEY_PREFIX env var lives in config.extraEnv, and the KEDA
-      # listName reads local.redis_key_prefix_value: all three have to move
-      # together, see redis_key_prefix. Until this key existed, only the KEDA
-      # half moved - setting the input repointed the scaler at
-      # "<prefix>:jobs:wait" while Bull kept writing under "bull", so worker
-      # autoscaling froze and none of the promised per-deployment isolation
-      # happened.
+      # Sets QUEUE_BULL_PREFIX (the chart renders it only while redis.prefix is
+      # set, so Bull's own "bull" default applies exactly as before on the null
+      # path). The matching N8N_REDIS_KEY_PREFIX env var lives in
+      # local.n8n_env_shared, and the KEDA listName reads
+      # local.redis_key_prefix_value: all three have to move together, see
+      # redis_key_prefix. Until this key existed, only the KEDA half moved -
+      # setting the input repointed the scaler at "<prefix>:jobs:wait" while
+      # Bull kept writing under "bull", so worker autoscaling froze and none of
+      # the promised per-deployment isolation happened.
       var.redis_key_prefix != null ? { prefix = var.redis_key_prefix } : {},
       # Empty unless n8n_redis_timeout_threshold is set, so the chart's own
       # 10000 continues to apply and existing releases render unchanged.
       local.redis_timeout_values,
+      # Declared TLS on a caller-supplied endpoint. The chart computes
+      # QUEUE_BULL_REDIS_TLS from this key (templates/_env.tpl), so it is the
+      # one door: an env map naming the variable fails the render, and the
+      # QUEUE_ prefix reservation blocks the name from the two env inputs. An
+      # n8n_extra_helm_values overlay setting redis.tls alongside
+      # redis_transit_encryption_enabled just repeats this value. Mirrored in
+      # the KEDA trigger's enableTLS below: the scaler and the workload have to
+      # agree about the endpoint.
+      local.valkey_enabled || !local.redis_tls_active ? {} : { tls = true },
     )
   }
 
   # The module provisions no object storage: it will not own a stateful data
   # service on a cluster it does not own. Binary data follows
   # n8n_binary_data_mode - Postgres by default, or filesystem on a shared
-  # volume the caller mounts - and execution data stays in Postgres.
+  # volume the caller mounts - and execution data stays in Postgres. There is
+  # no s3 block in the values tree: s3.enabled defaults to false in the chart,
+  # and chart 2.0 removed s3.storage.mode, so sending it fails the render.
   # See docs/operations.md for wiring an external bucket by hand.
-  # N8N_WEBHOOK_URL (the chart renamed it from WEBHOOK_URL at chart 1.16.0,
-  # matching n8n's own deprecation of WEBHOOK_URL as of n8n 2.35.0) is the
-  # address n8n hands out for callers to POST to. Left
-  # unset, n8n builds it from N8N_PROTOCOL + N8N_HOST, and N8N_PROTOCOL is
-  # "http" here because TLS terminates at the ingress rather than in the pod --
-  # so every advertised webhook URL would be http:// against an https://
-  # endpoint. It also has to be settable independently for a split ingress,
-  # where webhooks are advertised on a different hostname from the editor.
   #
-  # Set through the chart's webhook.url rather than appended to
-  # config.extraEnv. The chart renders N8N_WEBHOOK_URL into its own ConfigMap and
-  # references it from all three pod types (main, worker and webhook processor
-  # each pull the same key), so the coverage is identical -- but a second entry
-  # of the same name in the container's env list makes Kubernetes' strategic
-  # merge patch fail on every subsequent helm upgrade, and the rollback fails
-  # with it, leaving the release stuck in `failed`. The first apply succeeds,
-  # so this only ever surfaced on the second one.
+  # N8N_WEBHOOK_URL is the address n8n hands out for callers to POST to, and
+  # N8N_EDITOR_BASE_URL is what n8n builds every other absolute URL from, above
+  # all the OAuth2 redirect URI, <editor base>/rest/oauth2-credential/callback.
+  # Chart 2.0 renders both from webhook.url and editor.url (templates/_env.tpl,
+  # n8n.webhookUrl and n8n.editorBaseUrl) and fails the render if an env map
+  # names either, so these two values are the only door, and both are always
+  # set. Left unset, n8n would have nothing to build them from: chart 2.0 no
+  # longer reads N8N_HOST and N8N_PROTOCOL from the core Secret, so it falls
+  # back to the first Ingress host, which is nothing at all with
+  # create_ingress = false. N8N_PROTOCOL was also "http" here, because TLS
+  # terminates at the ingress rather than in the pod, so every advertised URL
+  # would have been http:// against an https:// endpoint.
   #
-  # The exception is a split ingress, below.
+  # The two differ on a split ingress, where webhooks are advertised on another
+  # hostname from the editor. Sending them separately is what keeps the OAuth
+  # redirect URI on the editor host: a split ingress routes only the webhook
+  # prefixes to the webhook host, and the webhook processor serves no /rest
+  # routes even when reached, so an editor labelled with the webhook hostname
+  # fails every OAuth credential at the provider's callback while webhook
+  # delivery keeps working, which points the search at the wrong half.
+  #
   # k8s_ingress_host is documented as "only used when create_ingress = true",
   # and homelab-split-ingress leaves it unset on the stated grounds that every
   # consumer of it is gated on create_ingress except the webhook URL fallback,
@@ -891,54 +982,22 @@ locals {
   # The webhook fallback keeps reading k8s_ingress_host_effective, unchanged --
   # it is the pre-existing exception the example already accounts for, and
   # moving it would change an address callers may have registered elsewhere.
-  k8s_editor_base_url    = "https://${var.create_ingress ? local.k8s_ingress_host_effective : local.n8n_domain}"
-  k8s_webhook_url        = coalesce(var.n8n_webhook_url, "https://${local.k8s_ingress_host_effective}")
-  k8s_split_ingress_urls = !var.create_ingress && local.k8s_webhook_url != local.k8s_editor_base_url
+  k8s_editor_base_url = "https://${var.create_ingress ? local.k8s_ingress_host_effective : local.n8n_domain}"
+  k8s_webhook_url     = coalesce(var.n8n_webhook_url, "https://${local.k8s_ingress_host_effective}")
 
-  # chart 1.16.0's configmap.yaml derives N8N_EDITOR_BASE_URL from editor.url
-  # first (this module never sets it), then the first
-  # ingress host, and failing that from webhook.url, on the stated assumption
-  # that "webhook.url is the domain". That holds for a single host and breaks
-  # for a split one: with create_ingress = false the chart has no ingress host
-  # to read, so it labels the editor with the webhook hostname.
-  #
-  # Nothing warns. The editor still loads, because it is reached through the
-  # caller's own Ingress on the right host. What breaks is every absolute URL
-  # n8n builds from UrlService.getInstanceBaseUrl(), which prefers
-  # N8N_EDITOR_BASE_URL over N8N_WEBHOOK_URL -- above all the OAuth2 redirect URI,
-  # <editor base>/rest/oauth2-credential/callback. Sent to the webhook host
-  # that path 404s twice over: a split ingress routes only the webhook prefixes
-  # there, and the webhook processor serves no /rest routes even when reached.
-  # So every OAuth credential fails at the provider's callback, while webhook
-  # delivery keeps working, which points the search at the wrong half.
-  #
-  # Fixed by taking both names away from the chart rather than overriding it.
-  # An override would put a second entry of the same name in the env list and
-  # wedge the next upgrade, exactly as the note above describes. Emptying
-  # webhook.url makes the chart's own guards (`if .Values.webhook.url`, and the
-  # matching ones on the configMapKeyRef entries in _configmap-env.tpl) render
-  # neither key nor either reference, leaving the module to set both in
-  # config.extraEnv with no duplication.
-  #
-  # Single-host deployments are untouched: k8s_split_ingress_urls is false
-  # whenever the two URLs agree, and false whenever create_ingress is true,
-  # since the chart then reads its own ingress host and is already correct.
   k8s_values_webhook = {
     webhook = {
-      url = local.k8s_split_ingress_urls ? "" : local.k8s_webhook_url
+      url = local.k8s_webhook_url
     }
   }
 
-  k8s_values_s3_off = {
-    s3 = {
-      enabled = false
-      storage = {
-        mode           = "filesystem"
-        availableModes = "filesystem"
-      }
+  k8s_values_editor = {
+    editor = {
+      url = local.k8s_editor_base_url
     }
   }
 
+  # Always off for main, and off for the webhook processors on the KEDA path.
   k8s_values_hpa = {
     hpa = {
       # Always off. n8n elects a leader among main pods only under multi-main,
@@ -953,22 +1012,26 @@ locals {
       }
       worker = {
         # Yields to the KEDA ScaledObject below when the caller attests KEDA is
-        # installed. Two controllers on one Deployment fight over replica count.
+        # installed. Two controllers on one Deployment fight over replica count,
+        # and chart 2.0 fails the render if both are on for a component.
         enabled                        = !var.k8s_keda_installed
         minReplicas                    = var.n8n_worker_keda_min_replicas
         maxReplicas                    = var.n8n_worker_keda_max_replicas
         targetCPUUtilizationPercentage = 70
       }
       webhookProcessor = {
-        enabled = var.n8n_webhook_hpa_enabled
-        # Scale-down keeps the Kubernetes API's own 300s stabilization; only
-        # scale-up is exposed, because that is the direction a webhook burst
-        # cares about.
-        behavior = {
-          scaleUp = {
-            stabilizationWindowSeconds = var.n8n_webhook_hpa_scale_up_stabilization_window_seconds
-          }
-        }
+        # The chart's HPA, off the KEDA path only. On the KEDA path scaling.tf
+        # creates the module's own, and the chart's has to stay off here: chart
+        # 1.x skipped its webhook HPA whenever keda.enabled was set, but chart
+        # 2.0 skips it only when KEDA scales the webhook processors
+        # (keda.webhookProcessor.enabled, which this module leaves off: queue
+        # depth is the wrong signal for an HTTP ingest tier). Left on, the
+        # chart's HPA and the module's would both scale one Deployment.
+        enabled = var.n8n_webhook_hpa_enabled && !var.k8s_keda_installed
+        # No behavior block: the chart's HPA template has none (chart 1.x
+        # ignored the key silently, chart 2.0's schema rejects it), so
+        # n8n_webhook_hpa_scale_up_stabilization_window_seconds reaches only
+        # the HPA scaling.tf creates, which is the one the KEDA path uses.
         minReplicas                    = var.n8n_webhook_hpa_min_replicas
         maxReplicas                    = var.n8n_webhook_hpa_max_replicas
         targetCPUUtilizationPercentage = var.n8n_webhook_hpa_cpu_threshold
@@ -1039,11 +1102,19 @@ locals {
   # Off by default, matching the chart, and exposed rather than decided here
   # because what it costs depends entirely on what the caller's workflows call.
   #
-  # Worth being precise about what the chart's policy is, since "NetworkPolicy"
-  # suggests more than it delivers: every egress rule it writes has `to: []`,
+  # Worth being precise about what this policy is, since "NetworkPolicy"
+  # suggests more than it delivers: every egress rule it writes has no `to`,
   # meaning all destinations, and differs only by port. So it is a port
   # allowlist. DNS, the configured database port, the configured Redis port and
   # 443 reach anywhere; everything else reaches nothing.
+  #
+  # That allowlist is this module's own. Chart 2.0 renders networkPolicy.egress
+  # as given and, left empty, allows all egress (templates/networkpolicy.yaml),
+  # where chart 1.x always wrote these four rules. Sending them keeps
+  # n8n_network_policy_enabled meaning what it has always meant. The ports come
+  # from the same locals the OTLP check reads below, so the policy and the check
+  # cannot drift apart. The ingress side is left to the chart's own default: the
+  # release's own pods and any source on the service port.
   #
   # That still closes something real. n8n makes arbitrary outbound HTTP by
   # design, so a workflow, or a node with an SSRF bug, can reach whatever the
@@ -1053,6 +1124,12 @@ locals {
   k8s_values_network_policy = {
     networkPolicy = {
       enabled = var.n8n_network_policy_enabled
+      egress = [
+        { ports = [{ protocol = "UDP", port = 53 }, { protocol = "TCP", port = 53 }] },
+        { ports = [{ protocol = "TCP", port = local.n8n_network_policy_database_port }] },
+        { ports = [{ protocol = "TCP", port = local.n8n_network_policy_redis_port }] },
+        { ports = [{ protocol = "TCP", port = 443 }] },
+      ]
     }
   }
 
@@ -1545,385 +1622,351 @@ locals {
   k8s_values_config = {
     config = {
       timezone = var.n8n_timezone
-
-      extraEnv = concat(
-        # Rendered on both paths, and from an input rather than a literal.
-        #
-        # The literal 1 was only ever right for the topology the module renders
-        # itself, and it was gated on create_ingress, so a caller running their
-        # own routing got no N8N_PROXY_HOPS at all: n8n then trusts no
-        # X-Forwarded-For entry and attributes every request to the ingress
-        # controller's own address. Both split-ingress examples worked around
-        # that by setting the name through n8n_extra_env, which is the escape
-        # hatch doing a typed input's job, and which no longer works now that
-        # the name is reserved.
-        #
-        # Reserved because the module writes it: a second entry of the same
-        # name in one container's env list is the duplicate that makes every
-        # later helm upgrade fail its strategic merge patch, rollback included.
-        [
-          { name = "N8N_PROXY_HOPS", value = tostring(var.n8n_proxy_hops) },
-        ],
-
-        # Only emitted when set, so the two independent defaults (n8n's own
-        # 16 MiB and the Ingress annotation's literal 32m) stay exactly as
-        # they are today until a caller opts in. Setting this also moves the
-        # Ingress proxy-body-size annotation (see k8s_ingress_annotations),
-        # which is what keeps the proxy's limit and n8n's limit from
-        # disagreeing once either one is tuned.
-        var.n8n_payload_size_max != null ? [
-          { name = "N8N_PAYLOAD_SIZE_MAX", value = tostring(var.n8n_payload_size_max) },
-        ] : [],
-        # The scheduler's timezone, emitted only when n8n_timezone is set
-        # away from this module's own literal default ("UTC"), so a caller
-        # who left it alone sees no render change. TZ (above, from
-        # config.timezone) and GENERIC_TIMEZONE are not the same setting:
-        # TZ is the process clock (log timestamps, new Date()),
-        # GENERIC_TIMEZONE is what Schedule Triggers fire in, and n8n's own
-        # default for it is America/New_York, not UTC and not TZ. No chart
-        # template renders this name, so a caller who customizes
-        # n8n_timezone away from "UTC" without this entry keeps getting
-        # schedules on US Eastern no matter what they set, while the log
-        # timestamps made the configuration look honored.
-        var.n8n_timezone != "UTC" ? [
-          { name = "GENERIC_TIMEZONE", value = var.n8n_timezone },
-        ] : [],
-
-        # Binary data. Emitted only in filesystem mode: "database" is what n8n
-        # already does in queue mode, so rendering it would add a variable that
-        # changes nothing and reserve a name a caller may be setting themselves.
-        # The path goes with it every time. Setting the mode alone leaves n8n
-        # writing under its own default rather than the volume that was
-        # mounted, which is the same silent loss the input's validation exists
-        # to prevent, arrived at from the other direction.
-        var.n8n_binary_data_mode == "filesystem" ? [
-          { name = "N8N_DEFAULT_BINARY_DATA_MODE", value = "filesystem" },
-          { name = "N8N_STORAGE_PATH", value = "${var.n8n_binary_data_path}/storage" },
-        ] : [],
-
-        # Split ingress only. See k8s_split_ingress_urls above for why the
-        # chart cannot render these two itself and why overriding it in place
-        # would break the next helm upgrade. Both are set here or neither is:
-        # emptying webhook.url drops the chart's N8N_WEBHOOK_URL as well, so
-        # this block has to carry it back.
-        local.k8s_split_ingress_urls ? [
-          { name = "N8N_WEBHOOK_URL", value = local.k8s_webhook_url },
-          { name = "N8N_EDITOR_BASE_URL", value = local.k8s_editor_base_url },
-        ] : [],
-
-        # Postgres TLS. Kept as an explicit "false" rather than omitted, so the
-        # rendered value states the choice instead of leaning on n8n's default:
-        # this is the switch that matters when the endpoint is an in-cluster
-        # pooler terminating SSL on its own upstream leg.
-        # db_postgresdb_ssl_reject_unauthorized defaults to false, preserving
-        # this module's original behavior: an in-cluster CNPG cluster serves a
-        # cert signed by its own per-cluster CA, which Node.js has no reason
-        # to trust by default, and the traffic never leaves the cluster
-        # network.
-        #
-        # DB_POSTGRESDB_SSL_ENABLED is omitted here, not emitted "true", on the
-        # one path where the chart already carries it: local.postgres_ssl_ca_active
-        # (a CA is being delivered through database.ssl, see k8s_values_database)
-        # on a chart known to render DB_POSTGRESDB_SSL_ENABLED from
-        # database.ssl.enabled itself (local.n8n_chart_renders_postgres_ssl_enabled).
-        # Carrying both would put two entries of that name in the container's
-        # env list, the duplicate that fails every later helm upgrade. Every
-        # other combination, including SSL on with no CA, keeps the entry here:
-        # it is the only source of that name on every path but the one above.
-        var.db_postgresdb_ssl_enabled ? concat(
-          local.postgres_ssl_ca_active && local.n8n_chart_renders_postgres_ssl_enabled ? [] : [
-            { name = "DB_POSTGRESDB_SSL_ENABLED", value = "true" },
-          ],
-          [
-            { name = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED", value = tostring(var.db_postgresdb_ssl_reject_unauthorized) },
-          ],
-          ) : [
-          { name = "DB_POSTGRESDB_SSL_ENABLED", value = "false" },
-        ],
-
-        # Database connection acquisition and health-check ping settings. The
-        # chart has no values path for these and DB_ is a module-managed
-        # prefix, so n8n_extra_env cannot reach them; each is omitted on the
-        # null path, leaving n8n's own defaults.
-        #
-        # DB_POSTGRESDB_CONNECTION_TIMEOUT becomes pg-pool's
-        # connectionTimeoutMillis, which bounds both connection establishment
-        # and waiting for the shared pool to free a slot. The database monitor
-        # also calls pool.connect(), so its acquisition is subject to this
-        # timeout and to the separate DB_PING_TIMEOUT_MS race: the effective
-        # health-check acquisition deadline is whichever fires first.
-        var.db_postgresdb_connection_timeout_ms == null ? [] : [
-          { name = "DB_POSTGRESDB_CONNECTION_TIMEOUT", value = tostring(var.db_postgresdb_connection_timeout_ms) },
-        ],
-        var.db_ping_timeout_ms == null ? [] : [
-          { name = "DB_PING_TIMEOUT_MS", value = tostring(var.db_ping_timeout_ms) },
-        ],
-        var.db_ping_interval_seconds == null ? [] : [
-          { name = "DB_PING_INTERVAL_SECONDS", value = tostring(var.db_ping_interval_seconds) },
-        ],
-
-        # Editor and package-installation policy. All plain booleans n8n reads
-        # from the environment; none has a typed key in the chart.
-        [
-          { name = "N8N_TEMPLATES_ENABLED", value = tostring(var.n8n_templates_enabled) },
-          { name = "N8N_PERSONALIZATION_ENABLED", value = tostring(var.n8n_personalization_enabled) },
-          { name = "N8N_COMMUNITY_PACKAGES_PREVENT_LOADING", value = tostring(var.n8n_community_packages_prevent_loading) },
-        ],
-
-        # Gated on null rather than rendered with tostring() like the three
-        # above: this is the only one of the four that defaults to null, and
-        # tostring(null) is "", which n8n rejects at boot with "Invalid boolean
-        # value for N8N_UNVERIFIED_PACKAGES_ENABLED:" and then ignores. The
-        # variable's own description promises null omits the variable, so the
-        # default was contradicting the documented contract in every deployment.
-        var.n8n_unverified_packages_enabled == null ? [] : [
-          { name = "N8N_UNVERIFIED_PACKAGES_ENABLED", value = tostring(var.n8n_unverified_packages_enabled) },
-        ],
-
-        # Only the request timeout belongs here. It is read by n8n itself —
-        # how long the broker waits for a runner to accept a task — so the n8n
-        # containers are the right place for it.
-        #
-        # N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT is deliberately NOT here. It is read
-        # by the launcher, which runs in the separate task-runner sidecar, and
-        # config.extraEnv reaches the n8n containers only. Setting it here left
-        # the sidecar on the chart default no matter what the caller asked for.
-        # It is set via taskRunners.launcher.autoShutdownTimeout instead — see
-        # k8s_values_task_runners below.
-        var.n8n_task_runners_enabled ? [
-          { name = "N8N_RUNNERS_TASK_REQUEST_TIMEOUT", value = tostring(var.n8n_task_runner_request_timeout) },
-        ] : [],
-
-        # Custom-node loading. N8N_CUSTOM_EXTENSIONS names a directory n8n scans
-        # at startup, which is how nodes baked into a custom image are found;
-        # the check block in n8n.tf already refuses a path that no volume mount
-        # or custom image provides. N8N_REINSTALL_MISSING_PACKAGES is emitted
-        # only when true, because n8n's own default is false and an explicit
-        # "false" would claim a decision the caller did not make.
-        var.n8n_custom_extensions_path == null ? [] : [
-          { name = "N8N_CUSTOM_EXTENSIONS", value = var.n8n_custom_extensions_path },
-        ],
-        var.n8n_reinstall_missing_packages ? [
-          { name = "N8N_REINSTALL_MISSING_PACKAGES", value = "true" },
-        ] : [],
-
-        # V8 heap ceiling. A whole flag STRING rather than a single setting,
-        # so the reservation in n8n_extra_env's validation only fires while
-        # this is set: with it null, the module emits nothing and a caller's
-        # own NODE_OPTIONS (--enable-source-maps, --inspect, their own heap
-        # flag) has nothing of the module's to clobber.
-        var.n8n_node_max_old_space_size_mb == null ? [] : [
-          { name = "NODE_OPTIONS", value = "--max-old-space-size=${var.n8n_node_max_old_space_size_mb}" },
-        ],
-
-        # Credential overwrites. local.n8n_credentials_overwrite_env is an
-        # empty list only when n8n_credentials_overwrite_secret_ref is null;
-        # the volume and mount that back this file live in
-        # local.n8n_extra_volumes / local.n8n_extra_volume_mounts above.
-        local.n8n_credentials_overwrite_env,
-
-        # OpenTelemetry. The master switch emits nothing when false so the SDK
-        # is never loaded, and every other knob is gated behind it: setting a
-        # sample rate on a deployment with tracing off would render a variable
-        # n8n reads and then ignores. Each one is additionally null-gated, so
-        # leaving it unset keeps n8n's own default rather than restating it.
-        var.n8n_otel_enabled ? concat(
-          [{ name = "N8N_OTEL_ENABLED", value = "true" }],
-          var.n8n_otel_exporter_otlp_endpoint == null ? [] : [
-            { name = "N8N_OTEL_EXPORTER_OTLP_ENDPOINT", value = var.n8n_otel_exporter_otlp_endpoint },
-          ],
-          var.n8n_otel_exporter_otlp_headers == null ? [] : [
-            { name = "N8N_OTEL_EXPORTER_OTLP_HEADERS", value = var.n8n_otel_exporter_otlp_headers },
-          ],
-          var.n8n_otel_exporter_service_name == null ? [] : [
-            { name = "N8N_OTEL_EXPORTER_SERVICE_NAME", value = var.n8n_otel_exporter_service_name },
-          ],
-          var.n8n_otel_traces_sample_rate == null ? [] : [
-            { name = "N8N_OTEL_TRACES_SAMPLE_RATE", value = tostring(var.n8n_otel_traces_sample_rate) },
-          ],
-          var.n8n_otel_traces_include_node_spans == null ? [] : [
-            { name = "N8N_OTEL_TRACES_INCLUDE_NODE_SPANS", value = tostring(var.n8n_otel_traces_include_node_spans) },
-          ],
-          var.n8n_otel_traces_inject_outbound == null ? [] : [
-            { name = "N8N_OTEL_TRACES_INJECT_OUTBOUND", value = tostring(var.n8n_otel_traces_inject_outbound) },
-          ],
-          var.n8n_otel_traces_production_only == null ? [] : [
-            { name = "N8N_OTEL_TRACES_PRODUCTION_ONLY", value = tostring(var.n8n_otel_traces_production_only) },
-          ],
-        ) : [],
-
-        # Logging, lifecycle and connection-pool settings n8n reads from the
-        # environment. None has a typed key in the chart.
-        [
-          { name = "N8N_LOG_LEVEL", value = var.n8n_log_level },
-          { name = "N8N_LOG_OUTPUT", value = var.n8n_log_output },
-          { name = "DB_POSTGRESDB_POOL_SIZE", value = tostring(var.db_postgresdb_pool_size) },
-        ],
-
-        # N8N_PRESTOP_SLEEP used to be emitted here, and was read by nothing.
-        # The drain delay it describes is a pod lifecycle hook, not application
-        # configuration: chart 1.10.0 mentions the name in no template, and n8n
-        # declares no such variable (its deployment env var reference lists
-        # N8N_GRACEFUL_SHUTDOWN_TIMEOUT and not this). So the value was rendered
-        # into every container's environment, ignored there, and the actual
-        # drain window stayed on the chart's hardcoded `sleep 10` no matter what
-        # the input said. It is set through lifecycle.*.preStop.command in
-        # k8s_values_lifecycle above, where it takes effect.
-
-        # Guardrails on what a workflow can decompress. Left to n8n's own
-        # defaults when null, rather than pinned to a value this module invented.
-        var.n8n_compression_max_decompressed_size_bytes == null ? [] : [
-          { name = "N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES", value = tostring(var.n8n_compression_max_decompressed_size_bytes) },
-        ],
-        var.n8n_compression_max_zip_entries == null ? [] : [
-          { name = "N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES", value = tostring(var.n8n_compression_max_zip_entries) },
-        ],
-
-        # Only emitted when it differs from n8n's own default. The input accepts
-        # nothing else today, so this renders empty; it stays as the seam for
-        # the day an object-storage mode is wired up.
-        var.n8n_execution_data_storage_mode == "database" ? [] : [
-          { name = "N8N_EXECUTION_DATA_STORAGE_MODE", value = var.n8n_execution_data_storage_mode },
-        ],
-
-        var.n8n_community_packages_registry == null ? [] : [
-          { name = "N8N_COMMUNITY_PACKAGES_REGISTRY", value = var.n8n_community_packages_registry },
-        ],
-
-        length(local.n8n_disabled_modules) == 0 ? [] : [
-          { name = "N8N_DISABLED_MODULES", value = join(",", local.n8n_disabled_modules) },
-        ],
-
-        var.n8n_task_runners_enabled ? [
-          { name = "N8N_RUNNERS_TASK_TIMEOUT", value = tostring(var.n8n_task_runner_timeout) },
-        ] : [],
-
-        # n8n's own key prefix, set alongside the chart's redis.prefix
-        # (QUEUE_BULL_PREFIX) so the pub/sub command channel and Bull's job
-        # keys live under one namespace. n8n's default is "n8n" and Bull's is
-        # "bull", so the two env vars are different names carrying the same
-        # caller value, and both are omitted when the input is null so those
-        # defaults keep applying.
-        var.redis_key_prefix == null ? [] : [
-          { name = "N8N_REDIS_KEY_PREFIX", value = var.redis_key_prefix },
-        ],
-
-        # Declared TLS on a caller-supplied endpoint. Set through the
-        # environment rather than the chart's redis.tls key: both render the
-        # same QUEUE_BULL_REDIS_TLS on every pod (the chart's via its
-        # ConfigMap), and staying in config.extraEnv keeps this list the one
-        # place the module's own env decisions live. The QUEUE_ prefix
-        # reservation blocks the name from the two env inputs; an
-        # n8n_extra_helm_values overlay setting redis.tls alongside
-        # redis_transit_encryption_enabled is NOT blocked, and renders the
-        # name twice - the duplicate-env failure that wedges the next helm
-        # upgrade. Use the module input, not the overlay, for this key.
-        local.valkey_enabled || !local.redis_tls_active ? [] : [
-          { name = "QUEUE_BULL_REDIS_TLS", value = "true" },
-        ],
-
-        var.n8n_metrics_enabled ? [
-          { name = "N8N_METRICS", value = "true" },
-          { name = "N8N_METRICS_INCLUDE_QUEUE_METRICS", value = "true" },
-          { name = "N8N_METRICS_INCLUDE_CACHE_METRICS", value = "true" },
-        ] : [],
-
-        # SMTP for user-management email, only when the caller configured a
-        # server. N8N_EMAIL_MODE is emitted even though "smtp" is n8n's own
-        # default, so the choice survives a future n8n default change. The
-        # password never appears as a value: it is a secretKeyRef into a
-        # Secret the caller owns, which keeps it out of Terraform state and
-        # out of the Helm release values.
-        # Two concat arguments rather than one nested ternary, because the
-        # plain {name, value} entries and the {name, valueFrom} password entry
-        # cannot share a ternary branch: Terraform unifies the branches to one
-        # object type and there is none.
-        var.n8n_smtp == null ? [] : concat(
-          [
-            { name = "N8N_EMAIL_MODE", value = "smtp" },
-            { name = "N8N_SMTP_HOST", value = var.n8n_smtp.host },
-            { name = "N8N_SMTP_PORT", value = tostring(var.n8n_smtp.port) },
-            { name = "N8N_SMTP_SSL", value = tostring(var.n8n_smtp.ssl) },
-            { name = "N8N_SMTP_STARTTLS", value = tostring(var.n8n_smtp.starttls) },
-            { name = "N8N_SMTP_SENDER", value = var.n8n_smtp.sender },
-          ],
-          var.n8n_smtp.user == null ? [] : [
-            { name = "N8N_SMTP_USER", value = var.n8n_smtp.user },
-          ],
-        ),
-        var.n8n_smtp == null ? [] : var.n8n_smtp.password_secret_ref == null ? [] : [
-          {
-            name = "N8N_SMTP_PASS"
-            valueFrom = {
-              secretKeyRef = {
-                name = var.n8n_smtp.password_secret_ref.name
-                key  = coalesce(var.n8n_smtp.password_secret_ref.key, "password")
-              }
-            }
-          },
-        ],
-
-        # Telemetry, only when the caller took a position. Omitted at null so
-        # n8n's own default (currently true) applies untouched.
-        var.n8n_diagnostics_enabled == null ? [] : [
-          { name = "N8N_DIAGNOSTICS_ENABLED", value = tostring(var.n8n_diagnostics_enabled) },
-        ],
-
-        # Outbound CA trust (n8n_extra_ca_pem): points Node at the bundle
-        # mounted from kubernetes_secret.n8n_ca_bundle. Reaches the n8n
-        # containers only; the task runner sidecar is a separate container
-        # this value does not touch (see docs/tls-proxy.md).
-        local.n8n_ca_bundle_env,
-
-        # The two caller-supplied env inputs, both landing in this one list.
-        # n8n_extra_env is typed list(object({name, value})), so it carries no
-        # valueFrom path; n8n_extra_env_from_secret is the secretKeyRef form,
-        # and the reason it is a typed input rather than a job for
-        # n8n_extra_helm_values is that the overlay cannot append here. Helm
-        # coalesces maps across values documents but *replaces* lists, so an
-        # overlay setting config.extraEnv substitutes its own list for this
-        # entire one, dropping N8N_ENCRYPTION_KEY and every connection variable
-        # assembled above. The release still installs; the pods just come up
-        # misconfigured.
-        [
-          for e in var.n8n_extra_env :
-          { name = e.name, value = e.value }
-        ],
-        [
-          for e in var.n8n_extra_env_from_secret :
-          {
-            name = e.name
-            valueFrom = {
-              secretKeyRef = {
-                name = e.secret_name
-                key  = e.secret_key
-              }
-            }
-          }
-        ],
-      )
     }
   }
 
+  # ── n8n process environment (chart 2.0 env.shared / env.worker maps) ───────
+  # Chart 2.0 replaced config.extraEnv (and eight sibling *extraEnv lists) with
+  # one flat map per component: env.shared reaches every n8n process (main,
+  # worker, webhook processor) but not the task-runner sidecar, env.worker adds
+  # to it for workers only, and env.taskRunner reaches the sidecar alone. The
+  # chart renders each map into a ConfigMap its containers load with envFrom. A
+  # value written as a secretKeyRef object is rendered into the container's
+  # explicit env list instead, so only that one key of the Secret is read (see
+  # n8n_extra_env_from_secret, n8n_smtp.password_secret_ref and
+  # n8n_otel_exporter_otlp_headers_secret_ref).
+  #
+  # Built with merge() in locals, not inline in the values tree, so
+  # tests/defaults.tftest.hcl can assert the maps directly: helm_release.values
+  # is unknown at plan time under the mock providers (AGENTS.md).
+  #
+  # merge() resolves a duplicate key last-wins, which is what Kubernetes' own
+  # last-entry-wins did for a name this module sets itself in the old list;
+  # n8n_managed_env_names / n8n_managed_env_prefixes are what stop the caller's
+  # n8n_extra_env, merged in last, from silently replacing one. A name the CHART
+  # computes from its own values (N8N_PORT, DB_*, QUEUE_*, EXECUTIONS_*, ...)
+  # fails the Helm render outright if it reaches an env map (n8n.validateEnv in
+  # the chart's templates/_env.tpl), rather than silently losing to whichever
+  # entry came last in the container's env list. The same two reserved lists
+  # move that failure from apply to plan.
+  n8n_env_shared = merge(
+    # Hop count for Express's trust-proxy setting, so n8n takes the client IP
+    # from the right X-Forwarded-For entry. Rendered on both paths, and from an
+    # input rather than a literal: the literal 1 was only ever right for the
+    # topology the module renders itself, and a caller running their own
+    # routing got none at all, so n8n attributed every request to the ingress
+    # controller's own address. Where the chart computes the name itself (an
+    # Ingress or HTTPRoute is enabled) it is set through chartEnvOverrides and
+    # env.worker instead: see local.n8n_chart_sets_proxy_hops.
+    local.n8n_chart_sets_proxy_hops ? {} : { N8N_PROXY_HOPS = tostring(var.n8n_proxy_hops) },
+
+    # Only emitted when set, so the two independent defaults (n8n's own 16 MiB
+    # and the Ingress annotation's literal 32m) stay exactly as they are today
+    # until a caller opts in. Setting this also moves the Ingress
+    # proxy-body-size annotation (see k8s_ingress_annotations), which is what
+    # keeps the proxy's limit and n8n's limit from disagreeing once either one
+    # is tuned.
+    var.n8n_payload_size_max != null ? { N8N_PAYLOAD_SIZE_MAX = tostring(var.n8n_payload_size_max) } : {},
+
+    # The scheduler's timezone, emitted only when n8n_timezone is set away from
+    # this module's own literal default ("UTC"), so a caller who left it alone
+    # sees no render change. TZ (chart-owned, from config.timezone) and
+    # GENERIC_TIMEZONE are not the same setting: TZ is the process clock (log
+    # timestamps, new Date()), GENERIC_TIMEZONE is what Schedule Triggers fire
+    # in, and n8n's own default for it is America/New_York, not UTC and not TZ.
+    # No chart template renders this name, so a caller who customizes
+    # n8n_timezone away from "UTC" without this entry keeps getting schedules
+    # on US Eastern no matter what they set, while the log timestamps made the
+    # configuration look honored.
+    var.n8n_timezone != "UTC" ? { GENERIC_TIMEZONE = var.n8n_timezone } : {},
+
+    # Binary data. Emitted only in filesystem mode: "database" is what n8n
+    # already does in queue mode, so rendering it would add a variable that
+    # changes nothing and reserve a name a caller may be setting themselves. The
+    # path goes with it every time. Setting the mode alone leaves n8n writing
+    # under its own default rather than the volume that was mounted, which is
+    # the same silent loss the input's validation exists to prevent, arrived at
+    # from the other direction.
+    #
+    # The mode is a configMapKeyRef, not a literal. Chart 2.0 refuses
+    # N8N_DEFAULT_BINARY_DATA_MODE = filesystem in any env map when queue mode is
+    # on (n8n.validateEnv): it cannot tell that the pods share a disk, and for
+    # the pods of one release without a shared volume that refusal is right.
+    # This module already refuses that case at plan time (n8n_binary_data_mode's
+    # validation demands a writable mount covering the path), so the chart's
+    # check has nothing left to protect here. A reference holds no value the
+    # chart can read, which is the form its own documentation gives for a value
+    # that cannot be a literal. It points at kubernetes_config_map_v1.n8n_binary_data
+    # (n8n.tf), which exists only in this mode.
+    var.n8n_binary_data_mode == "filesystem" ? { N8N_STORAGE_PATH = "${var.n8n_binary_data_path}/storage" } : {},
+    var.n8n_binary_data_mode == "filesystem" ? {
+      N8N_DEFAULT_BINARY_DATA_MODE = {
+        configMapKeyRef = {
+          name = local.n8n_binary_data_config_map_name
+          key  = "N8N_DEFAULT_BINARY_DATA_MODE"
+        }
+      }
+    } : {},
+
+    # Postgres TLS. See local.n8n_postgres_ssl_env.
+    local.n8n_postgres_ssl_env,
+
+    # Database connection acquisition and health-check ping settings. The
+    # chart has no values path for these and DB_ is a module-managed prefix, so
+    # n8n_extra_env cannot reach them; each is omitted on the null path,
+    # leaving n8n's own defaults.
+    #
+    # DB_POSTGRESDB_CONNECTION_TIMEOUT becomes pg-pool's
+    # connectionTimeoutMillis, which bounds both connection establishment and
+    # waiting for the shared pool to free a slot. The database monitor also
+    # calls pool.connect(), so its acquisition is subject to this timeout and to
+    # the separate DB_PING_TIMEOUT_MS race: the effective health-check
+    # acquisition deadline is whichever fires first.
+    var.db_postgresdb_connection_timeout_ms == null ? {} : { DB_POSTGRESDB_CONNECTION_TIMEOUT = tostring(var.db_postgresdb_connection_timeout_ms) },
+    var.db_ping_timeout_ms == null ? {} : { DB_PING_TIMEOUT_MS = tostring(var.db_ping_timeout_ms) },
+    var.db_ping_interval_seconds == null ? {} : { DB_PING_INTERVAL_SECONDS = tostring(var.db_ping_interval_seconds) },
+
+    # Editor and package-installation policy. All plain booleans n8n reads from
+    # the environment; none has a typed key in the chart.
+    {
+      N8N_TEMPLATES_ENABLED                  = tostring(var.n8n_templates_enabled)
+      N8N_PERSONALIZATION_ENABLED            = tostring(var.n8n_personalization_enabled)
+      N8N_COMMUNITY_PACKAGES_PREVENT_LOADING = tostring(var.n8n_community_packages_prevent_loading)
+    },
+
+    # Gated on null rather than rendered with tostring() like the three above:
+    # this is the only one of the four that defaults to null, and tostring(null)
+    # is "", which n8n rejects at boot with "Invalid boolean value for
+    # N8N_UNVERIFIED_PACKAGES_ENABLED:" and then ignores. The variable's own
+    # description promises null omits the variable, so the default was
+    # contradicting the documented contract in every deployment.
+    var.n8n_unverified_packages_enabled == null ? {} : { N8N_UNVERIFIED_PACKAGES_ENABLED = tostring(var.n8n_unverified_packages_enabled) },
+
+    # Only the request timeout and the task timeout belong in env.shared. Both
+    # are read by n8n itself: how long the broker waits for a runner to accept a
+    # task, and how long a task may run. The task timeout is only emitted when
+    # set, so n8n's own default applies otherwise (60 seconds on n8n 3.x), and
+    # the runner applies the limit too, so local.n8n_env_task_runner carries the
+    # same value for the sidecar.
+    #
+    # N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT is deliberately NOT here. It is read by
+    # the launcher, which runs in the separate task-runner sidecar, and
+    # env.shared reaches the n8n containers only. It is set via
+    # taskRunners.launcher.autoShutdownTimeout instead - see
+    # k8s_values_task_runners above.
+    var.n8n_task_runners_enabled ? { N8N_RUNNERS_TASK_REQUEST_TIMEOUT = tostring(var.n8n_task_runner_request_timeout) } : {},
+    var.n8n_task_runners_enabled && var.n8n_task_runner_timeout != null ? { N8N_RUNNERS_TASK_TIMEOUT = tostring(var.n8n_task_runner_timeout) } : {},
+
+    # Custom-node loading. N8N_CUSTOM_EXTENSIONS names a directory n8n scans at
+    # startup, which is how nodes baked into a custom image are found; the check
+    # block in n8n.tf already refuses a path that no volume mount or custom
+    # image provides. N8N_REINSTALL_MISSING_PACKAGES is emitted only when true,
+    # because n8n's own default is false and an explicit "false" would claim a
+    # decision the caller did not make.
+    var.n8n_custom_extensions_path == null ? {} : { N8N_CUSTOM_EXTENSIONS = var.n8n_custom_extensions_path },
+    var.n8n_reinstall_missing_packages ? { N8N_REINSTALL_MISSING_PACKAGES = "true" } : {},
+
+    # V8 heap ceiling. A whole flag STRING rather than a single setting, so the
+    # reservation in n8n_extra_env's validation only fires while this is set:
+    # with it null, the module emits nothing and a caller's own NODE_OPTIONS
+    # (--enable-source-maps, --inspect, their own heap flag) has nothing of the
+    # module's to clobber.
+    var.n8n_node_max_old_space_size_mb == null ? {} : { NODE_OPTIONS = "--max-old-space-size=${var.n8n_node_max_old_space_size_mb}" },
+
+    # Credential overwrites. local.n8n_credentials_overwrite_env is empty only
+    # when n8n_credentials_overwrite_secret_ref is null; the volume and mount
+    # that back this file live in local.n8n_extra_volumes /
+    # local.n8n_extra_volume_mounts above.
+    local.n8n_credentials_overwrite_env,
+
+    # OpenTelemetry. The master switch emits nothing when false so the SDK is
+    # never loaded, and every other knob is gated behind it: setting a sample
+    # rate on a deployment with tracing off would render a variable n8n reads and
+    # then ignores. Each one is additionally null-gated, so leaving it unset
+    # keeps n8n's own default rather than restating it. The headers are their
+    # own argument because they can be a secretKeyRef object rather than a
+    # string, and a conditional cannot unify the two shapes.
+    var.n8n_otel_enabled ? merge(
+      { N8N_OTEL_ENABLED = "true" },
+      var.n8n_otel_exporter_otlp_endpoint == null ? {} : { N8N_OTEL_EXPORTER_OTLP_ENDPOINT = var.n8n_otel_exporter_otlp_endpoint },
+      var.n8n_otel_exporter_service_name == null ? {} : { N8N_OTEL_EXPORTER_SERVICE_NAME = var.n8n_otel_exporter_service_name },
+      var.n8n_otel_traces_sample_rate == null ? {} : { N8N_OTEL_TRACES_SAMPLE_RATE = tostring(var.n8n_otel_traces_sample_rate) },
+      var.n8n_otel_traces_include_node_spans == null ? {} : { N8N_OTEL_TRACES_INCLUDE_NODE_SPANS = tostring(var.n8n_otel_traces_include_node_spans) },
+      var.n8n_otel_traces_inject_outbound == null ? {} : { N8N_OTEL_TRACES_INJECT_OUTBOUND = tostring(var.n8n_otel_traces_inject_outbound) },
+      var.n8n_otel_traces_production_only == null ? {} : { N8N_OTEL_TRACES_PRODUCTION_ONLY = tostring(var.n8n_otel_traces_production_only) },
+    ) : {},
+    var.n8n_otel_enabled ? local.n8n_otel_headers_env : {},
+
+    # Logging, lifecycle and connection-pool settings n8n reads from the
+    # environment. None has a typed key in the chart.
+    {
+      N8N_LOG_LEVEL           = var.n8n_log_level
+      N8N_LOG_OUTPUT          = var.n8n_log_output
+      DB_POSTGRESDB_POOL_SIZE = tostring(var.db_postgresdb_pool_size)
+    },
+
+    # N8N_PRESTOP_SLEEP used to be emitted here, and was read by nothing. The
+    # drain delay it describes is a pod lifecycle hook, not application
+    # configuration: no chart template references the name and n8n declares no
+    # such variable. It is set through lifecycle.*.preStop.command in
+    # k8s_values_lifecycle above, where it takes effect.
+
+    # Guardrails on what a workflow can decompress. Left to n8n's own defaults
+    # when null, rather than pinned to a value this module invented.
+    var.n8n_compression_max_decompressed_size_bytes == null ? {} : { N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES = tostring(var.n8n_compression_max_decompressed_size_bytes) },
+    var.n8n_compression_max_zip_entries == null ? {} : { N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES = tostring(var.n8n_compression_max_zip_entries) },
+
+    # Only emitted when it differs from n8n's own default. The input accepts
+    # nothing else today, so this renders empty; it stays as the seam for the
+    # day an object-storage mode is wired up.
+    var.n8n_execution_data_storage_mode == "database" ? {} : { N8N_EXECUTION_DATA_STORAGE_MODE = var.n8n_execution_data_storage_mode },
+
+    var.n8n_community_packages_registry == null ? {} : { N8N_COMMUNITY_PACKAGES_REGISTRY = var.n8n_community_packages_registry },
+
+    length(local.n8n_disabled_modules) == 0 ? {} : { N8N_DISABLED_MODULES = join(",", local.n8n_disabled_modules) },
+
+    # n8n's own key prefix, set alongside the chart's redis.prefix
+    # (QUEUE_BULL_PREFIX) so the pub/sub command channel and Bull's job keys live
+    # under one namespace. n8n's default is "n8n" and Bull's is "bull", so the
+    # two env vars are different names carrying the same caller value, and both
+    # are omitted when the input is null so those defaults keep applying.
+    var.redis_key_prefix == null ? {} : { N8N_REDIS_KEY_PREFIX = var.redis_key_prefix },
+
+    # Declared TLS on a caller-supplied Redis endpoint is NOT here: chart 2.0
+    # computes QUEUE_BULL_REDIS_TLS from redis.tls (k8s_values_redis above) and
+    # fails the render if an env map names it too.
+
+    var.n8n_metrics_enabled ? {
+      N8N_METRICS                       = "true"
+      N8N_METRICS_INCLUDE_QUEUE_METRICS = "true"
+      N8N_METRICS_INCLUDE_CACHE_METRICS = "true"
+    } : {},
+
+    # SMTP for user-management email, only when the caller configured a server.
+    # N8N_EMAIL_MODE is emitted even though "smtp" is n8n's own default, so the
+    # choice survives a future n8n default change. The password never appears
+    # as a value: it is a secretKeyRef into a Secret the caller owns, which
+    # keeps it out of Terraform state and out of the Helm release values. It is
+    # its own argument because a conditional cannot unify the plain string
+    # entries with the {secretKeyRef} object.
+    var.n8n_smtp == null ? {} : merge(
+      {
+        N8N_EMAIL_MODE    = "smtp"
+        N8N_SMTP_HOST     = var.n8n_smtp.host
+        N8N_SMTP_PORT     = tostring(var.n8n_smtp.port)
+        N8N_SMTP_SSL      = tostring(var.n8n_smtp.ssl)
+        N8N_SMTP_STARTTLS = tostring(var.n8n_smtp.starttls)
+        N8N_SMTP_SENDER   = var.n8n_smtp.sender
+      },
+      var.n8n_smtp.user == null ? {} : { N8N_SMTP_USER = var.n8n_smtp.user },
+    ),
+    var.n8n_smtp == null ? {} : var.n8n_smtp.password_secret_ref == null ? {} : {
+      N8N_SMTP_PASS = {
+        secretKeyRef = {
+          name = var.n8n_smtp.password_secret_ref.name
+          key  = coalesce(var.n8n_smtp.password_secret_ref.key, "password")
+        }
+      }
+    },
+
+    # Telemetry, only when the caller took a position. Omitted at null so n8n's
+    # own default (currently true) applies untouched.
+    var.n8n_diagnostics_enabled == null ? {} : { N8N_DIAGNOSTICS_ENABLED = tostring(var.n8n_diagnostics_enabled) },
+
+    # Outbound CA trust (n8n_extra_ca_pem): points Node at the bundle mounted
+    # from kubernetes_secret.n8n_ca_bundle. Reaches the n8n containers only;
+    # env.shared does not reach the task runner sidecar, which is a separate
+    # container (see docs/tls-proxy.md).
+    local.n8n_ca_bundle_env,
+
+    # The two caller-supplied env inputs, merged in last. n8n_extra_env is typed
+    # list(object({name, value})); n8n_extra_env_from_secret is the secretKeyRef
+    # form, and the reason it is a typed input rather than a job for
+    # n8n_extra_helm_values is that a plain string there would put the value in
+    # the Helm release, where a reference keeps it in the Secret. Both inputs
+    # already reject a duplicate name against each other and against the
+    # reserved lists (variables.tf), so this merge never collapses two entries
+    # silently.
+    { for e in var.n8n_extra_env : e.name => e.value },
+    {
+      for e in var.n8n_extra_env_from_secret : e.name => {
+        secretKeyRef = {
+          name = e.secret_name
+          key  = e.secret_key
+        }
+      }
+    },
+  )
+
+  # env.worker: reaches worker pods only, on top of env.shared, and wins over a
+  # same-named env.shared key.
+  #
+  # N8N_CONCURRENCY_PRODUCTION_LIMIT comes first, only while
+  # n8n_execution_concurrency_limit is not -1: chart 2.0 removed
+  # executions.concurrency.productionLimit and asks for the variable in
+  # env.worker in queue mode, where n8n uses it as each worker's concurrency.
+  # -1 is n8n's own default, so nothing is emitted for it.
+  #
+  # N8N_PROXY_HOPS follows the chart's own placement: the chart sets it on main
+  # and the webhook processors only, through chartEnvOverrides, so a worker
+  # needs its own entry for the input to keep meaning "every pod type".
+  n8n_env_worker = merge(
+    var.n8n_execution_concurrency_limit != -1 ? { N8N_CONCURRENCY_PRODUCTION_LIMIT = tostring(var.n8n_execution_concurrency_limit) } : {},
+    local.n8n_chart_sets_proxy_hops ? { N8N_PROXY_HOPS = tostring(var.n8n_proxy_hops) } : {},
+  )
+
+  # env.taskRunner: reaches the task runner sidecar only; env.shared does not.
+  # The runner applies the task timeout as well as n8n, so setting
+  # N8N_RUNNERS_TASK_TIMEOUT in env.shared alone would leave the runner on n8n's
+  # default. Emitted only when n8n_task_runner_timeout is set, like the
+  # env.shared entry, and only while the sidecar exists.
+  n8n_env_task_runner = var.n8n_task_runners_enabled && var.n8n_task_runner_timeout != null ? { N8N_RUNNERS_TASK_TIMEOUT = tostring(var.n8n_task_runner_timeout) } : {}
+
+  k8s_values_env = {
+    env = {
+      shared     = local.n8n_env_shared
+      worker     = local.n8n_env_worker
+      taskRunner = local.n8n_env_task_runner
+    }
+  }
+
+  # Whether the chart computes N8N_PROXY_HOPS itself. Chart 2.0 sets it to 1 on
+  # main and the webhook processors whenever an Ingress or an HTTPRoute is
+  # enabled (templates/_env.tpl, flagged overrideOnly), so an env map naming it
+  # fails the render and the value has to travel through chartEnvOverrides
+  # instead. Read through the overlay-aware local.n8n_ingress_rendered, not
+  # create_ingress: n8n_extra_helm_values is merged last and can turn either on
+  # behind this module's back. Without an Ingress or route the chart sets
+  # nothing and env.shared carries the value to every pod.
+  n8n_http_route_rendered   = try(local.n8n_extra_values_decoded.httpRoute.enabled == true, false)
+  n8n_chart_sets_proxy_hops = local.n8n_ingress_rendered || local.n8n_http_route_rendered
+
+  k8s_values_chart_env_overrides = local.n8n_chart_sets_proxy_hops ? {
+    chartEnvOverrides = {
+      shared = { N8N_PROXY_HOPS = tostring(var.n8n_proxy_hops) }
+    }
+  } : {}
+
   # Execution limits, data retention and history pruning. The chart reads
-  # these from the top-level `executions` block (templates/_environment-helpers.tpl,
-  # "n8n.executionsEnv"); an earlier version rendered the limits under
-  # config.executions as well, a key the chart never reads, so timeout,
-  # timeoutMax, the concurrency limit and pruning maxCount were silently
-  # dropped and only pruning enabled/maxAge ever reached the pods. The chart's
-  # own gates still apply: a timeout or productionLimit of -1 emits no env var,
-  # which is n8n's "disabled" spelling for both. productionLimit's default is
-  # -1 for exactly that reason: n8n's worker.ts reads
-  # N8N_CONCURRENCY_PRODUCTION_LIMIT before the worker's own --concurrency
-  # flag (var.n8n_worker_concurrency, rendered into queueMode.workerConcurrency
-  # below) and only falls back to the flag when the env var is -1. A
-  # non-default value here overrides that same worker's own --concurrency
-  # flag with that number, independently on every worker rather than as a
-  # shared cap: before this variable's default changed, that meant each
-  # worker ran at its own ceiling of 100 with no coordination between them,
-  # which let whichever worker was already running absorb a burst before
-  # queue depth ever crossed the threshold that would make KEDA add useful
-  # capacity (live finding, see CHANGELOG).
+  # these from the top-level `executions` block (templates/_env.tpl,
+  # n8n.chartEnv) and renders them into the main and worker ConfigMaps. Its own
+  # gate still applies: a timeout of -1 emits no env var, which is n8n's
+  # "disabled" spelling.
+  #
+  # There is no concurrency key: chart 2.0 removed
+  # executions.concurrency.productionLimit, and the render fails on it. The
+  # limit reaches workers as N8N_CONCURRENCY_PRODUCTION_LIMIT in env.worker
+  # (local.n8n_env_worker), only while n8n_execution_concurrency_limit is not
+  # -1. n8n's worker.ts reads that variable before the worker's own
+  # --concurrency flag (var.n8n_worker_concurrency, rendered into
+  # queueMode.workerConcurrency above), so any other value replaces that flag
+  # on every worker independently, not as a shared cap, which is why chart 2.0
+  # fails the render when a worker gets both (see the cross-check on
+  # n8n_execution_concurrency_limit in variables.tf, which rejects the pair at
+  # plan). The default stays -1 for the reason it always had: a worker already
+  # running at a high ceiling absorbs a burst before queue depth ever crosses
+  # the threshold that would make KEDA add useful capacity (live finding, see
+  # CHANGELOG).
   #
   # executions.data (saveOnError / saveOnSuccess / saveOnProgress /
   # saveManualExecutions) is rendered unconditionally by the chart whether or
@@ -1932,30 +1975,30 @@ locals {
   # inputs; every one of the four defaults to the same value n8n itself
   # defaults to, so a deployment that sets none of them renders unchanged.
   # The four EXECUTIONS_DATA_SAVE_* names are reserved in
-  # local.n8n_managed_env_names for the same duplicate-key reason
-  # the redis.worker merge above documents for QUEUE_WORKER_*.
+  # local.n8n_managed_env_names: chart 2.0 fails the render if an env map
+  # names one.
   k8s_values_executions = {
     executions = {
-      timeout     = var.n8n_execution_timeout
-      timeoutMax  = var.n8n_execution_timeout_max
-      concurrency = { productionLimit = var.n8n_execution_concurrency_limit }
+      timeout    = var.n8n_execution_timeout
+      timeoutMax = var.n8n_execution_timeout_max
       data = {
         saveOnError          = var.n8n_executions_data_save_on_error
         saveOnSuccess        = var.n8n_executions_data_save_on_success
         saveOnProgress       = var.n8n_executions_data_save_on_progress
         saveManualExecutions = var.n8n_executions_data_save_manual_executions
       }
-      # enabled now reads var.n8n_pruning_enabled (true by default, matching
-      # the hardcoded value this replaces byte-for-byte). The three cadence
-      # keys default to null and are merged in only when set: the chart
-      # deep-merges its own values.yaml defaults (hardDeleteBuffer 1,
-      # hardDeleteInterval 15, softDeleteInterval 60) under any key this
-      # module omits, so leaving them out at the default renders exactly what
-      # omitting them always rendered. Reserved under
+      # enabled reads var.n8n_pruning_enabled (true by default, matching the
+      # chart's own default). The chart computes EXECUTIONS_DATA_PRUNE from it
+      # and fails the render on an env-map duplicate, so this is the only way
+      # to turn pruning off. The three cadence keys default to null and are
+      # merged in only when set: the chart deep-merges its own values.yaml
+      # defaults (hardDeleteBuffer 1, hardDeleteInterval 15, softDeleteInterval
+      # 60) under any key this module omits, so leaving them out at the default
+      # renders exactly what omitting them always rendered. Reserved under
       # local.n8n_managed_env_names (EXECUTIONS_DATA_HARD_DELETE_BUFFER,
       # EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL,
       # EXECUTIONS_DATA_PRUNE_SOFT_DELETE_INTERVAL) so n8n_extra_env cannot
-      # duplicate whichever of them is set here.
+      # name whichever of them is set here.
       pruning = merge(
         {
           enabled  = var.n8n_pruning_enabled
@@ -1974,12 +2017,23 @@ locals {
   # customConfig points at the ConfigMap the module renders in
   # task_runners_config.tf, which overrides the chart's default (empty)
   # stdlib allow-list.
+  #
+  # authToken: chart 2.0 never generates the token the runner and its broker
+  # share (chart 1.x minted one into a Secret of its own and looked it up on
+  # upgrade), and taskRunners.authToken.value is gone. Left unset, the chart
+  # would read it from secretRefs.existingSecret, which may be the caller's own
+  # Secret (n8n_encryption_key_secret_ref), so the token gets a module-managed
+  # Secret of its own and the chart is pointed at that.
+  #
+  # No nativePythonRunner, no broker.listenAddress: both are retired chart 2.0
+  # keys that fail the render. The runner image decides whether Python runs;
+  # n8n_task_runner_python_enabled acts on the launcher config the module
+  # mounts instead (task_runners_config.tf).
   k8s_values_task_runners = {
     taskRunners = merge(
       {
-        enabled            = var.n8n_task_runners_enabled
-        mode               = "external"
-        nativePythonRunner = var.n8n_task_runner_python_enabled
+        enabled = var.n8n_task_runners_enabled
+        mode    = "external"
 
         # The only key the chart reads for the sidecar container:
         # _helpers.tpl's n8n.taskRunnerContainer helper renders
@@ -1992,6 +2046,12 @@ locals {
         }
       },
       var.n8n_task_runners_enabled ? {
+        authToken = {
+          existingSecret    = local.n8n_task_runner_token_secret_name
+          existingSecretKey = "N8N_RUNNERS_AUTH_TOKEN"
+        }
+      } : {},
+      var.n8n_task_runners_enabled ? {
         customConfig = {
           enabled       = true
           configMapName = "${local.cnpg_release_name}-task-runners"
@@ -2001,12 +2061,12 @@ locals {
 
       # Idle shutdown for the runner processes. This has to be the nested
       # launcher key: the chart reads taskRunners.launcher.autoShutdownTimeout
-      # (_configmap-env.tpl) and renders it into the SIDECAR's environment as
-      # N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT, inside the taskRunnerSidecarEnv
-      # define. It is the only key in the chart that carries this value; there
-      # is no flat taskRunners.autoShutdownTimeout in 1.10.0 or 1.11.0.
+      # (templates/_env.tpl) and renders it into the SIDECAR's ConfigMap as
+      # N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT (env.taskRunner's own, which env.shared
+      # does not reach). It is the only key in the chart that carries this
+      # value; there is no flat taskRunners.autoShutdownTimeout.
       #
-      # 0 disables idle shutdown entirely — the runner process the launcher
+      # 0 disables idle shutdown entirely - the runner process the launcher
       # spawns checks `idleTimeout === 0` and skips arming its timer
       # (task-runner.js, `if (this.idleTimeout === 0) return`). That
       # trades a resident runner process against cold start, and the cold start
@@ -2015,7 +2075,7 @@ locals {
       # Kept as its own merge argument rather than folded in with customConfig
       # above. In a `cond ? {...} : {}` the two branches are unified to a common
       # type, and an object mixing this number with customConfig's strings
-      # collapses to map(string) — which turns the 0 into "0" before it ever
+      # collapses to map(string) - which turns the 0 into "0" before it ever
       # reaches the chart.
       var.n8n_task_runners_enabled ? {
         launcher = { autoShutdownTimeout = var.n8n_task_runner_auto_shutdown_timeout }
@@ -2093,29 +2153,31 @@ locals {
     [for d in var.n8n_additional_domains : lower(d)],
   ))
 
-  # The chart's webhook Ingress (templates/ingress-webhook.yaml) takes only
-  # enabled/className/annotations/tls: it hardcodes the webhook path prefixes
-  # itself and ranges over .Values.ingress.hosts for the host list, so every
-  # name added above is routed on both Ingresses without a second host list
-  # here. An earlier version of this block passed `hosts` and `paths` keys:
-  # the chart ignores both, which is why only /webhook was ever routed despite
-  # the block naming it.
+  # The chart's webhook Ingress (templates/ingress-webhook.yaml) reads only
+  # className, annotations and tls from ingress.webhook, which chart 2.0 renamed
+  # from ingress.webhookProcessor and stripped of its own `enabled`: it renders
+  # whenever ingress.enabled and webhookProcessor.enabled are both true, which
+  # is always the case here with the module's Ingress on. With no
+  # ingress.webhook.hosts it ranges over ingress.hosts for the host list, so
+  # every name added above is routed on both Ingresses without a second host
+  # list here. It does not inherit ingress.annotations: the webhook Ingress
+  # reads only its own, so the same map is passed to both. An earlier version of
+  # this block passed `hosts` and `paths` keys: the chart ignores both, which is
+  # why only /webhook was ever routed despite the block naming it.
   #
-  # It hardcoded four of the five through chart 1.10.0, omitting /mcp.
-  # Confirmed against chart 1.10.0 on a live deployment: /webhook/x returns
-  # n8n's JSON 404 while /mcp/x returns 200 text/html, the editor SPA
-  # answering because the main pods have no handler registered for it. That
-  # was the silent failure docs/troubleshooting.md used to document, and MCP
-  # Server Trigger nodes hit it on the module's default path. Chart 1.16.0
-  # added /mcp/ to this same template. It still omits the Slack and Telegram
-  # HITL callbacks; see n8n_chart_routed_webhook_prefixes and the
-  # supplementary Ingress in n8n.tf that routes what the chart leaves out.
+  # The chart hardcodes five path prefixes itself (the n8n.webhookPaths
+  # helper: /webhook, /webhook-waiting, /form, /form-waiting, /mcp) and still
+  # omits the Slack and Telegram HITL callbacks; see
+  # n8n_chart_routed_webhook_prefixes and the supplementary Ingress in n8n.tf
+  # that routes what the chart leaves out. /mcp was a silent gap through chart
+  # 1.10.0, confirmed live: /webhook/x returned n8n's JSON 404 while /mcp/x
+  # returned 200 text/html, the editor SPA answering because the main pods have
+  # no handler registered for it.
   #
-  # Gated on create_ingress alongside the main Ingress: ungated, a caller
-  # bringing their own routing still got a chart-owned webhook Ingress with an
-  # empty rule set (ingress.hosts is [] on that path).
+  # The TLS list is gated on create_ingress alongside the main Ingress:
+  # ungated, a caller bringing their own routing still got a chart-owned
+  # webhook Ingress with an empty rule set (ingress.hosts is [] on that path).
   k8s_webhook_ingress_block = {
-    enabled     = var.create_ingress
     className   = var.k8s_ingress_class_name
     annotations = local.k8s_ingress_annotations
     tls = var.create_ingress ? [
@@ -2135,6 +2197,12 @@ locals {
   # inspect the issued certificate's SAN set, an issuer that refuses one of the
   # names (a DNS-01 solver scoped to a single zone, say) fails at the
   # Certificate, not here.
+  #
+  # Chart 2.0 sets N8N_PROXY_HOPS = 1 on main and the webhook processors
+  # whenever this Ingress is enabled; see local.n8n_chart_sets_proxy_hops.
+  # There is no ingress.sticky key any more (the chart sets no controller
+  # annotations of its own): session affinity matters only to multi-main, which
+  # this module does not carry.
   k8s_values_ingress = {
     ingress = {
       enabled     = var.create_ingress
@@ -2153,13 +2221,7 @@ locals {
         }
       ] : []
 
-      # Session affinity, which the chart renders as nginx cookie annotations.
-      # Off: there is one main pod, so there is nothing to be sticky to.
-      sticky = {
-        enabled = false
-      }
-
-      webhookProcessor = local.k8s_webhook_ingress_block
+      webhook = local.k8s_webhook_ingress_block
     }
   }
 
@@ -2176,9 +2238,13 @@ locals {
   # With the default empty pull-secret list this renders exactly what it
   # rendered before (create = true, name = "n8n"), so nothing moves for a
   # deployment that does not use the input. The chart gates its own
-  # ServiceAccount on create, and its Role and RoleBinding on rbac.create
-  # instead, so handing the account over keeps the RBAC and re-points the
-  # binding's subject at the module's account by name.
+  # ServiceAccount on create, so handing the account over to the module leaves
+  # the chart with no account to render. Chart 2.0 no longer renders its Role
+  # and RoleBinding by default (rbac.create is false: n8n never calls the
+  # Kubernetes API), so there is no binding left to re-point at the module's
+  # account, and the pods no longer mount the account's token either
+  # (serviceAccount.automountServiceAccountToken defaults to false, applied on
+  # the pod spec, so it holds on both paths).
   k8s_values_service_account = {
     serviceAccount = {
       create = !local.n8n_manages_service_account
@@ -2291,7 +2357,7 @@ locals {
     local.k8s_values_database,
     local.k8s_values_redis,
     local.k8s_values_webhook,
-    local.k8s_values_s3_off,
+    local.k8s_values_editor,
     local.k8s_values_hpa,
     local.k8s_values_pdb,
     local.k8s_values_strategy,
@@ -2303,6 +2369,8 @@ locals {
     local.k8s_values_pod_annotations,
     local.k8s_values_containers,
     local.k8s_values_config,
+    local.k8s_values_env,
+    local.k8s_values_chart_env_overrides,
     local.k8s_values_executions,
     local.k8s_values_task_runners,
     local.k8s_values_ingress,
