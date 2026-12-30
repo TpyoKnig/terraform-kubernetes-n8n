@@ -145,10 +145,11 @@ fi
 # A few names the module owns, read from the locals themselves rather than
 # copied here, so a rename cannot leave a check passing against a stale name.
 # terraform console evaluates one line at a time, so this stays on one line.
-module_locals=$(console <<<'jsonencode({routed = sort(local.n8n_chart_routed_webhook_prefixes), token_secret = local.n8n_task_runner_token_secret_name, binary_cm = local.n8n_binary_data_config_map_name})' | jq -r .)
+module_locals=$(console <<<'jsonencode({routed = sort(local.n8n_chart_routed_webhook_prefixes), token_secret = local.n8n_task_runner_token_secret_name, binary_cm = local.n8n_binary_data_config_map_name, deprecated = local.n8n_deprecated_env_names})' | jq -r .)
 routed_prefixes=$(jq -c .routed <<<"$module_locals")
 token_secret=$(jq -r .token_secret <<<"$module_locals")
 binary_cm=$(jq -r .binary_cm <<<"$module_locals")
+deprecated_names=$(jq -c .deprecated <<<"$module_locals")
 
 # ── Checks ────────────────────────────────────────────────────────────────────
 # Helpers every filter can call. `.` is the scenario's JSON array of
@@ -739,6 +740,27 @@ expect_measure no-timeout EXECUTIONS_TIMEOUT module "while n8n_execution_timeout
 expect_measure default NODE_OPTIONS module "(the chart never computes it)"
 expect_measure default N8N_CONCURRENCY_PRODUCTION_LIMIT module "while n8n_worker_concurrency is null"
 expect_measure conc-flag N8N_CONCURRENCY_PRODUCTION_LIMIT chart "with n8n_worker_concurrency set (the chart refuses both reaching a worker)"
+
+# ── Graceful shutdown ─────────────────────────────────────────────────────────
+# n8n_termination_grace_period is the only source of
+# N8N_GRACEFUL_SHUTDOWN_TIMEOUT (chart redis.worker.timeout, rendered once into
+# the shared ConfigMap every pod family loads), and the pod's own grace period
+# is that plus the preStop sleep, so the timeout always fits it. The name is
+# reserved in n8n_extra_env because a second entry would duplicate the chart's.
+scenario grace -var=n8n_termination_grace_period=120 -var=n8n_prestop_sleep=15
+check grace "N8N_GRACEFUL_SHUTDOWN_TIMEOUT = 120 is in the shared ConfigMap and in no other ConfigMap" \
+  '([objs("ConfigMap")[] | select(.data | has("N8N_GRACEFUL_SHUTDOWN_TIMEOUT")) | .metadata.name] == ["n8n"]) and cm("n8n").N8N_GRACEFUL_SHUTDOWN_TIMEOUT == "120"'
+check grace "every pod's terminationGracePeriodSeconds is 135 (120 plus the 15 s preStop sleep)" \
+  '[pods[] as $p | dep($p).spec.template.spec.terminationGracePeriodSeconds] == [135, 135, 135]'
+
+# ── Deprecated names ──────────────────────────────────────────────────────────
+# n8n_extra_env and n8n_extra_env_from_secret reject
+# local.n8n_deprecated_env_names at plan time, which is only coherent while
+# neither the module nor the chart renders any of them itself.
+check_none default "none of local.n8n_deprecated_env_names is in a ConfigMap or an env list" \
+  '[(objs("ConfigMap")[] | .metadata.name as $c | .data | keys[] | select(. as $k | $dep | any(. == $k)) | "\($c)/\(.)"),
+    (objs("Deployment")[].spec.template.spec.containers[] | .name as $c | .env[]? | select(.name as $n | $dep | any(. == $n)) | "\($c)/\(.name)")]' \
+  --argjson dep "$deprecated_names"
 
 echo
 if [[ "$FAIL" -ne 0 ]]; then

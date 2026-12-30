@@ -258,8 +258,9 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   `N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT` (both runners) and
   `N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN` (JavaScript).
   `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS` and `N8N_NATIVE_PYTHON_RUNNER` stay
-  rejected by `n8n_extra_env`; both are retired, and n8n 3.0 warns while
-  either is set.
+  rejected by `n8n_extra_env`, as deprecated names
+  (`local.n8n_deprecated_env_names`): both are retired, and n8n 3.0 warns
+  while either is set.
 - Ported from n8n-io/terraform-aws-n8n#206: the reserved names in
   `local.n8n_managed_env_names` that chart 2.0 computes itself are each
   tagged `[chart]` (the chart rejects the name in an env map too) or
@@ -360,6 +361,18 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   of `n8n_worker_keda_max_replicas` while it is larger and pause is on
   (`n8n-io/terraform-aws-n8n#188`), and the CNPG connection-budget check does
   the same (`n8n-io/terraform-aws-n8n#185`).
+- `n8n_extra_env` and `n8n_extra_env_from_secret` now reject the deprecated
+  names `N8N_AVAILABLE_BINARY_DATA_MODES`, `WEBHOOK_URL`,
+  `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS` and `N8N_NATIVE_PYTHON_RUNNER` at plan
+  time (`local.n8n_deprecated_env_names`), ported from
+  `n8n-io/terraform-aws-n8n#160`. n8n ignores all four and logs a deprecation
+  warning on every start while one is set, so the error says to remove the
+  entry (`n8n_webhook_url` replaces `WEBHOOK_URL`, which the module renders as
+  `N8N_WEBHOOK_URL`). The last two are the names chart 2.0 and n8n 3.0 retired;
+  they were reserved while no module input or chart value owned them, and
+  moved here because "use the typed input" was the wrong advice for them. The
+  s3 half of upstream's change needs nothing: chart 2.0 has no `s3` block and
+  the module sends none.
 
 ### Fixed
 
@@ -406,6 +419,15 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   require DNS labels to be 63 characters or fewer. Ported from
   n8n-io/terraform-aws-n8n#127. The 63-character Secret-name rule applies to
   the four inputs listed above; other Secret references are unchanged.
+- The capacity model (`n8n_peak_cpu_request_millis` and the warning's
+  breakdown) no longer counts a task-runner sidecar on the main pod, ported from
+  `n8n-io/terraform-aws-n8n#142`. This module always runs queue mode, where
+  the chart renders the sidecar on workers only
+  (`n8n.mainTaskRunnersEnabled` is `taskRunners.enabled and not
+  queueMode.enabled`; read off chart 2.0.0). At the defaults the modelled peak drops 200m, 10600m to 10400m, so
+  a cluster that sat just over the old figure no longer warns. A chart
+  prerelease keeps the conservative main allowance. Nothing on
+  the cluster changes.
 
 ## [0.5.1], Live-validation follow-ups
 

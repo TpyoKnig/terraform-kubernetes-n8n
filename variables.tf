@@ -354,7 +354,7 @@ variable "n8n_payload_size_max" {
 }
 
 variable "n8n_extra_helm_values" {
-  description = "Raw YAML merged on top of the module-rendered chart values. The escape hatch for chart knobs this module exposes no typed input for. Merging is Helm's, which coalesces maps but replaces lists outright, so an overlay that sets a list the module already renders substitutes its own rather than adding to it. The environment is not one of those lists on chart 2.x: the module sends it as the env.shared, env.worker and env.taskRunner maps, so an overlay can add or change a single variable under env.shared, env.worker or env.taskRunner without replacing the rest, and Helm lets the overlay's value win over the module's. A name the chart computes from its own values (N8N_PORT and the DB_, QUEUE_ and EXECUTIONS_ families, and so on) fails the Helm render when an env map sets it, so set the chart value instead, or put the name in chartEnvOverrides for a deliberate replacement. config.extraEnv and the chart's other pre-2.0 extraEnv lists were retired in chart 2.0, and an overlay naming one fails the render. n8n_extra_env and n8n_extra_env_from_secret are the typed inputs for caller environment."
+  description = "Raw YAML merged on top of the module-rendered chart values. The escape hatch for chart knobs this module exposes no typed input for. Merging is Helm's, which coalesces maps but replaces lists outright, so an overlay that sets a list the module already renders substitutes its own rather than adding to it. The environment is not one of those lists on chart 2.x: the module sends it as the env.shared, env.worker and env.taskRunner maps, so an overlay can add or change a single variable under env.shared, env.worker or env.taskRunner without replacing the rest, and Helm lets the overlay's value win over the module's. A name the chart computes from its own values (N8N_PORT and the DB_, QUEUE_ and EXECUTIONS_ families, and so on) fails the Helm render when an env map sets it, so set the chart value instead, or put the name in chartEnvOverrides for a deliberate replacement. config.extraEnv and the chart's other pre-2.0 extraEnv lists were retired in chart 2.0, and an overlay naming one fails the render. The module owns queueMode.enabled and taskRunners.enabled; use n8n_task_runners_enabled to control runners. n8n_extra_env and n8n_extra_env_from_secret are the typed inputs for caller environment."
   type        = string
   default     = ""
   nullable    = false
@@ -384,11 +384,13 @@ variable "n8n_extra_helm_values" {
   }
 
   validation {
-    condition = try(
-      !contains(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), "enabled"),
-      true
+    # These settings define the pod topology the capacity model accounts for.
+    # queue mode is always on; runner enablement has a typed module input.
+    condition = (
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).queueMode, {})), []), "enabled") &&
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []), "enabled")
     )
-    error_message = "n8n_extra_helm_values must not set taskRunners.enabled. Use n8n_task_runners_enabled so the module-managed runner token stays in sync."
+    error_message = "n8n_extra_helm_values must not set queueMode.enabled or taskRunners.enabled. The module always enables queue mode and exposes runner control through n8n_task_runners_enabled, keeping pod topology and capacity accounting aligned."
   }
 }
 
@@ -3039,7 +3041,7 @@ variable "n8n_otel_traces_production_only" {
 }
 
 variable "n8n_extra_env" {
-  description = "Additional environment variables to inject into all n8n pods (main, worker, and webhook-processor) through the chart's env.shared map. Each entry is an object with name and value string attributes. The module merges these in last, so a name that collided with one the module sets itself would silently replace it. To prevent that, and to keep the deployment from breaking, an entry is rejected at plan time when its name collides with a connection, identity, storage, topology, or routing variable the module or the chart manages: any name starting with DB_, QUEUE_, N8N_RUNNERS_, or N8N_ENDPOINT_, plus names like N8N_ENCRYPTION_KEY, N8N_WEBHOOK_URL, and EXECUTIONS_MODE. The chart computes the names it owns from its own values and fails the Helm render when an env map sets one, so this guard moves that failure to plan time. N8N_ENDPOINT_ is reserved because the module hardcodes the path segments n8n serves and then publishes them in n8n_webhook_path_prefixes and n8n_oauth_callback_url, which callers route on their own Ingress; repointing one leaves that routing and those outputs advertising a path n8n no longer answers on. Use the dedicated module inputs for those. Object-storage names (N8N_EXTERNAL_STORAGE_S3_*, AWS_*) are deliberately allowed: the module provisions no bucket and sets none of them, so pointing n8n at your own is a supported configuration rather than a collision. N8N_HOST and N8N_PROTOCOL are no longer reserved: neither the module nor chart 2.0 sets them on a pod. Do not put secret values here: a value is written as a literal into the Helm release, stored in plaintext in Terraform state, and rendered into the n8n env ConfigMap, readable by anyone who can read ConfigMaps in the namespace. Use n8n_extra_env_from_secret, or a *_FILE companion pointing at a mounted Kubernetes secret, or n8n credentials. Values reach the pods through envFrom, so Kubernetes does not expand `$(VAR)` references in them the way it does in a container's env list. Example: [{name = \"N8N_DEFAULT_LOCALE\", value = \"de\"}]."
+  description = "Additional environment variables to inject into all n8n pods (main, worker, and webhook-processor) through the chart's env.shared map. Each entry is an object with name and value string attributes. The module merges these in last, so a name that collided with one the module sets itself would silently replace it. To prevent that, and to keep the deployment from breaking, an entry is rejected at plan time when its name collides with a connection, identity, storage, topology, or routing variable the module or the chart manages: any name starting with DB_, QUEUE_, N8N_RUNNERS_, or N8N_ENDPOINT_, plus names like N8N_ENCRYPTION_KEY, N8N_WEBHOOK_URL, and EXECUTIONS_MODE. The chart computes the names it owns from its own values and fails the Helm render when an env map sets one, so this guard moves that failure to plan time. Names n8n has deprecated (N8N_AVAILABLE_BINARY_DATA_MODES, WEBHOOK_URL, OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS, N8N_NATIVE_PYTHON_RUNNER) are rejected too: n8n ignores them and logs a warning on every start. N8N_ENDPOINT_ is reserved because the module hardcodes the path segments n8n serves and then publishes them in n8n_webhook_path_prefixes and n8n_oauth_callback_url, which callers route on their own Ingress; repointing one leaves that routing and those outputs advertising a path n8n no longer answers on. Use the dedicated module inputs for those. Object-storage names (N8N_EXTERNAL_STORAGE_S3_*, AWS_*) are deliberately allowed: the module provisions no bucket and sets none of them, so pointing n8n at your own is a supported configuration rather than a collision. N8N_HOST and N8N_PROTOCOL are no longer reserved: neither the module nor chart 2.0 sets them on a pod. Do not put secret values here: a value is written as a literal into the Helm release, stored in plaintext in Terraform state, and rendered into the n8n env ConfigMap, readable by anyone who can read ConfigMaps in the namespace. Use n8n_extra_env_from_secret, or a *_FILE companion pointing at a mounted Kubernetes secret, or n8n credentials. Values reach the pods through envFrom, so Kubernetes does not expand `$(VAR)` references in them the way it does in a container's env list. Example: [{name = \"N8N_DEFAULT_LOCALE\", value = \"de\"}]."
   type = list(object({
     name  = string
     value = string
@@ -3067,6 +3069,11 @@ variable "n8n_extra_env" {
       )
     ])
     error_message = "n8n_extra_env must not set module-managed variables. Reserved: any name starting with one of ${join(", ", local.n8n_managed_env_prefixes)} (connection, queue, runner and endpoint-path families), plus the exact names ${join(", ", local.n8n_managed_env_names)}. Exception: the official n8n names in the carve-out list (external Postgres TLS material such as DB_POSTGRESDB_SSL_KEY and its _FILE companion, the DB tuning and ping/recovery families, DB logging, the Redis client TLS/keep-alive names; see n8n_env_carveouts in locals.tf), which neither the module nor the chart writes and which therefore pass. The module merges this input into env.shared last, so a managed name would otherwise be silently replaced, or fail the chart's render where the chart computes it. Use the dedicated module inputs instead: n8n_binary_data_mode and n8n_binary_data_path for N8N_DEFAULT_BINARY_DATA_MODE and N8N_STORAGE_PATH, and the matching typed input elsewhere (n8n_log_level, n8n_metrics_enabled, and so on)."
+  }
+
+  validation {
+    condition     = !anytrue([for e in var.n8n_extra_env : contains(local.n8n_deprecated_env_names, e.name)])
+    error_message = "n8n_extra_env must not set deprecated n8n variables (${join(", ", local.n8n_deprecated_env_names)}). n8n ignores them and logs a deprecation warning on every start; remove the entry. For WEBHOOK_URL, set n8n_webhook_url instead: the module renders it as N8N_WEBHOOK_URL."
   }
 }
 
@@ -3143,6 +3150,11 @@ variable "n8n_extra_env_from_secret" {
       )
     ])
     error_message = "n8n_extra_env_from_secret must not set module-managed variables. Reserved: any name starting with one of ${join(", ", local.n8n_managed_env_prefixes)} (connection, queue, runner and endpoint-path families), plus the exact names ${join(", ", local.n8n_managed_env_names)}. Exception: the official n8n names in the carve-out list (external Postgres TLS material, DB tuning and ping/recovery, DB logging, Redis client TLS/keep-alive; see n8n_env_carveouts in locals.tf), which neither the module nor the chart writes and which therefore pass. The module merges this input into env.shared last, so a managed name would otherwise be silently replaced, or fail the chart's render where the chart computes it. Use the dedicated module inputs instead: n8n_binary_data_mode and n8n_binary_data_path for N8N_DEFAULT_BINARY_DATA_MODE and N8N_STORAGE_PATH, and the matching typed input elsewhere (n8n_log_level, n8n_metrics_enabled, and so on)."
+  }
+
+  validation {
+    condition     = !anytrue([for e in var.n8n_extra_env_from_secret : contains(local.n8n_deprecated_env_names, e.name)])
+    error_message = "n8n_extra_env_from_secret must not set deprecated n8n variables (${join(", ", local.n8n_deprecated_env_names)}). n8n ignores them and logs a deprecation warning on every start; remove the entry. For WEBHOOK_URL, set n8n_webhook_url instead: the module renders it as N8N_WEBHOOK_URL."
   }
 }
 
