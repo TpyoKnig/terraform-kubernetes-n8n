@@ -159,12 +159,15 @@ credentials and no cluster:
 - The two example-only providers (`cloudflare`, `godaddy-dns`), same
   evaluator, read from the one example `versions.tf` each lives in.
 - The CI toolchain (`hashicorp/terraform`, `terraform-linters/tflint`,
-  `helm/helm`, `opentofu/opentofu` and `terraform-docs/terraform-docs` via
-  GitHub releases; `checkov` via PyPI, since it is pinned as a pip version
-  rather than a GitHub release tag).
+  `opentofu/opentofu` and `terraform-docs/terraform-docs` via GitHub releases;
+  `helm/helm` matched to the Helm v3 dependency in the root-locked
+  `hashicorp/helm` provider's tagged `go.mod`; `checkov` via PyPI, since it is
+  pinned as a pip version rather than a GitHub release tag; and `markdownlint-cli`
+  via npm. `task chart-check` uses the same Helm CLI pin as CI.
   GitHub release lookups send the workflow's per-run `GH_TOKEN` (or
   `GITHUB_TOKEN`) to `api.github.com` only, and only when set, so
-  unauthenticated rate limits do not fail them.
+  unauthenticated rate limits do not fail them. The provider's tagged `go.mod`
+  is fetched from `raw.githubusercontent.com` without authentication.
 - The n8n Helm chart, against its own `oci://ghcr.io/n8n-io/n8n-helm-chart`
   registry's anonymous tag list via a short-lived unauthenticated token and
   the Docker Distribution `tags/list` API. `ghcr.io` does expose a public,

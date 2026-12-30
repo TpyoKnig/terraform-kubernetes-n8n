@@ -232,7 +232,7 @@ fi
 echo
 
 # ── CI toolchain this repo's CI pins ────────────────────────────────────────────
-# terraform/tflint/helm/terraform-docs are each pinned via a top-level env var
+# terraform/tflint/helm/tofu/terraform-docs are each pinned via a top-level env var
 # terraform-tests.yml also reads (or, for terraform-docs, a job-level env
 # var); checkov is pinned the same way but published to PyPI, not GitHub
 # releases, so it gets its own lookup below. A `tool|repo|env` list read line
@@ -245,9 +245,14 @@ while IFS='|' read -r tool repo env_name; do
 done <<'EOF'
 terraform|hashicorp/terraform|TF_VERSION
 tflint|terraform-linters/tflint|TFLINT_VERSION
-helm|helm/helm|HELM_VERSION
 tofu|opentofu/opentofu|TOFU_VERSION
 EOF
+
+# Match the CLI renderer to the Helm SDK in the root lock's Helm provider.
+pinned_helm="$(sed -n 's/^[[:space:]]*HELM_VERSION:[[:space:]]*"\(v[0-9][^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
+pinned_helm_provider="$(sed -n '/provider "registry.terraform.io\/hashicorp\/helm" {/,/^}/s/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' .terraform.lock.hcl | head -1)"
+latest_helm="$(curl -sf --max-time 15 "https://raw.githubusercontent.com/hashicorp/terraform-provider-helm/v${pinned_helm_provider}/go.mod" | awk '$1 == "helm.sh/helm/v3" { print $2; exit }')" || latest_helm=""
+compare_pin "cli/helm (hashicorp/helm ${pinned_helm_provider} SDK)" "$pinned_helm" "$latest_helm"
 
 pinned_tfdocs="$(sed -n 's/^[[:space:]]*TERRAFORM_DOCS_VERSION:[[:space:]]*\(v[0-9][^[:space:]]*\)/\1/p' "$WORKFLOW" | head -1)"
 latest_tfdocs="$(gh_curl 15 "https://api.github.com/repos/terraform-docs/terraform-docs/releases/latest" | jq -r '.tag_name // empty')" || latest_tfdocs=""

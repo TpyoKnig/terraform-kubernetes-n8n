@@ -67,9 +67,9 @@ env:
   # release. test-opentofu below is the only job that reads this.
   TOFU_VERSION: "1.13.2"
   TFLINT_VERSION: "v0.66.0"
-  # Pinned for the helm-render CI job. Local `task chart-check` should use the
-  # same version for comparable output; check-n8n-chart.sh can differ by Helm major.
-  HELM_VERSION: "v4.3.1"
+  # Match the Helm v3.20.2 SDK in the locked hashicorp/helm v3.3.0 provider;
+  # chart-check uses the CLI, while helm_release renders through that SDK.
+  HELM_VERSION: "v3.20.2"
   # NOTE: the tflint job resolves its config with `git rev-parse --show-toplevel`
   # rather than an env var here. `${{ github.workspace }}` is empty on the
   # self-hosted runner this repo also builds on, TFLINT_CONFIG_FILE resolved to
