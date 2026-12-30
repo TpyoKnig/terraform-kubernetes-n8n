@@ -519,6 +519,15 @@ for dir in examples/homelab \
 done
 ```
 
+A change to what `local.k8s_values_final` renders also needs `task chart-check`
+(part of `task ci`; the `helm-render` CI job): it runs `helm template` on the
+module's real values against the pinned chart, whose strict schema rejects a
+retired, misspelt or misplaced key that no mocked plan can see. Give a new
+input that adds or reshapes chart keys a scenario in
+`tests/scripts/check-n8n-chart.sh`. It needs `helm`, `jq`, `openssl`, and
+`terraform init -backend=false` at the module root (`task chart-check` runs
+`init`). `N8N_CHART_DIR` can point at a local chart to skip the registry pull.
+
 `tests/opentofu-gaps` (and the matching directory under
 `modules/cluster-capacity`) holds runs that a known OpenTofu
 testing-framework limitation cannot execute, isolated out of the default

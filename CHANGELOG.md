@@ -171,6 +171,24 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   so a change to the drift script's constraint evaluator is exercised on every
   pull request. Ported from n8n-io/terraform-aws-n8n#196 (the evaluator itself
   was already ported).
+- Ported from n8n-io/terraform-aws-n8n#222: CI's new `helm-render` job runs
+  `tests/scripts/check-n8n-chart.sh`, which renders the module's own values
+  (`local.k8s_values_final`, read with `terraform console`) through
+  `helm template` against the pinned chart, so a retired, misspelt or
+  misplaced key fails the pull request instead of a live apply (chart 2.0's
+  values schema is strict). The script already rendered the defaults and
+  twenty-odd opt-in scenarios; it now also renders a custom image with pull
+  secrets (the module-owned ServiceAccount), caller-managed Secrets with the
+  Redis tuning inputs, and a rolling main with extra and init containers.
+  `task chart-check` is part of `task ci`, and Helm is pinned as
+  `HELM_VERSION` in the workflow. The upstream job extracts its values from
+  `terraform test -json` with a second set of mock overrides; this module
+  already had the `terraform console` extraction, so it is reused and no
+  `tests/helm-render.tftest.hcl` is added. No change for callers.
+- `tests/scripts/check-version-drift.sh` verifies `HELM_VERSION` matches the
+  Helm v3 SDK used by the root-locked `hashicorp/helm` provider and reports
+  `TOFU_VERSION` against its latest release; `docs/versioning.md` lists both
+  as checked.
 
 ### Changed
 

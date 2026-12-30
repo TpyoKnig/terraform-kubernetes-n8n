@@ -35,7 +35,7 @@ about any of them.
 | `n8n_image_tag` default | `variables.tf` | Minor-required (it is the n8n *application* version, independent of the chart; see `docs/helm-chart-coverage.md`). While the chart is `2.x` it must read as n8n 3.x or be null, enforced by a precondition on `helm_release.n8n` |
 | `valkey_chart_version` default | `variables.tf` | Minor-required |
 | `cnpg_postgres_image_tag` default | `variables.tf` | Not a pin to bump: `"18-minimal-trixie"` is a floating major tag by design (the variable's own description), and `ghcr.io/cloudnative-pg/postgresql` republishes it against the newest `18.x` minor on every image build. See "What this policy deliberately does not force" |
-| `TF_VERSION`, `TF_FLOOR_VERSION`, `TFLINT_VERSION`, `CHECKOV_VERSION`, `TERRAFORM_DOCS_VERSION`, `MARKDOWNLINT_VERSION` | `.github/workflows/terraform-tests.yml` | Verification-required (`CHECKOV_VERSION` doubles as the pin `tests/scripts/check-checkov.sh` enforces locally; `TF_FLOOR_VERSION` doubles as the pin `tests/scripts/check-terraform-floor.sh` enforces against every `required_version` above; `MARKDOWNLINT_VERSION` is checked against npm's `markdownlint-cli` release) |
+| `TF_VERSION`, `TF_FLOOR_VERSION`, `TOFU_VERSION`, `TFLINT_VERSION`, `HELM_VERSION`, `CHECKOV_VERSION`, `TERRAFORM_DOCS_VERSION`, `MARKDOWNLINT_VERSION` | `.github/workflows/terraform-tests.yml` | Verification-required (`TOFU_VERSION` and `HELM_VERSION` are checked by `tests/scripts/check-version-drift.sh`; `CHECKOV_VERSION` doubles as the pin `tests/scripts/check-checkov.sh` enforces locally; `TF_FLOOR_VERSION` doubles as the pin `tests/scripts/check-terraform-floor.sh` enforces against every `required_version` above; rerun `task chart-check` after changing `HELM_VERSION`; `MARKDOWNLINT_VERSION` is checked against npm's `markdownlint-cli` release) |
 | `docs/helm-chart-coverage.md`'s declared chart version | `docs/helm-chart-coverage.md` | Must equal `n8n_chart_version`'s default; checked by `tests/scripts/check-helm-chart-coverage.sh` (`task chart-coverage`), a local script this repo's CI does not run |
 
 ## Bump tiers
@@ -157,12 +157,16 @@ credentials and no cluster:
   not a plain `X.Y.Z` version, is an explicit `ERROR`.
 - The two example-only providers (`cloudflare`, `godaddy-dns`), same
   evaluator, read from the one example `versions.tf` each lives in.
-- The CI toolchain (`hashicorp/terraform`, `terraform-linters/tflint` and
-  `terraform-docs/terraform-docs` via GitHub releases; `checkov` via PyPI,
-  since it is pinned as a pip version rather than a GitHub release tag).
+- The CI toolchain (`hashicorp/terraform`, `terraform-linters/tflint`,
+  `opentofu/opentofu` and `terraform-docs/terraform-docs` via GitHub releases;
+  `helm/helm` matched to the Helm v3 dependency in the root-locked
+  `hashicorp/helm` provider's tagged `go.mod`; `checkov` via PyPI, since it is
+  pinned as a pip version rather than a GitHub release tag; and `markdownlint-cli`
+  via npm). `task chart-check` enforces the same Helm CLI pin as CI.
   GitHub release lookups send the workflow's per-run `GH_TOKEN` (or
   `GITHUB_TOKEN`) to `api.github.com` only, and only when set, so
-  unauthenticated rate limits do not fail them.
+  unauthenticated rate limits do not fail them. The provider's tagged `go.mod`
+  is fetched from `raw.githubusercontent.com` without authentication.
 - The n8n Helm chart, against its own `oci://ghcr.io/n8n-io/n8n-helm-chart`
   registry's anonymous tag list via a short-lived unauthenticated token and
   the Docker Distribution `tags/list` API. `ghcr.io` does expose a public,

@@ -26,9 +26,10 @@
 # is how a retired values key or an env-name clash shows up.
 #
 # Requires: terraform (initialized with `terraform init -backend=false` at
-# the module root first), helm, jq, openssl (used to generate a throwaway
-# CA certificate for the postgres TLS scenario). No cluster, no credentials,
-# no plan or apply.
+# the module root first), the exact Helm version in HELM_VERSION in
+# .github/workflows/terraform-tests.yml, jq, and openssl (used to generate a
+# throwaway CA certificate for the postgres TLS scenario). No cluster,
+# no credentials, no plan or apply.
 #
 # N8N_CHART_DIR: render a local chart checkout instead of `helm pull`-ing the
 # pinned n8n_chart_version. Useful against a chart still in review. The
@@ -38,6 +39,11 @@
 #
 # KEEP_TMP=1: keep the rendered values and manifests (one JSON file per
 # scenario) and print where they are, to inspect a failing check.
+#
+# CI runs this as the helm-render job (Helm at HELM_VERSION in
+# .github/workflows/terraform-tests.yml), so a values key the pinned chart's
+# strict schema rejects fails the pull request. A new input that adds or
+# reshapes chart keys needs a scenario here.
 #
 # Usage: tests/scripts/check-n8n-chart.sh
 
@@ -52,6 +58,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 for tool in terraform helm jq openssl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Required tool missing: $tool" >&2; exit 1; }
 done
+
+WORKFLOW=".github/workflows/terraform-tests.yml"
+PINNED_HELM="$(sed -n 's/^[[:space:]]*HELM_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
+if [[ -z "$PINNED_HELM" ]]; then
+  echo "Could not read HELM_VERSION from $WORKFLOW" >&2
+  exit 1
+fi
+INSTALLED_HELM="$(helm version --short 2>/dev/null | sed 's/+.*//')" || {
+  echo "Could not determine the installed Helm version" >&2
+  exit 1
+}
+if [[ "$INSTALLED_HELM" != "$PINNED_HELM" ]]; then
+  echo "Helm version mismatch: installed $INSTALLED_HELM, CI pins $PINNED_HELM in $WORKFLOW" >&2
+  exit 1
+fi
 
 tmp=$(mktemp -d)
 if [[ "${KEEP_TMP:-}" == 1 ]]; then
@@ -660,6 +681,61 @@ check secret-refs "each reference is in the env list of every n8n container as a
 check_none secret-refs "none of them is in a ConfigMap or on the task-runner sidecar" \
   '[(objs("ConfigMap")[] | select(.data | has("MY_API_TOKEN") or has("N8N_SMTP_PASS") or has("N8N_OTEL_EXPORTER_OTLP_HEADERS")) | .metadata.name),
     (ctr("n8n-worker"; "task-runner").env[]? | select(.name == "MY_API_TOKEN" or .name == "N8N_SMTP_PASS" or .name == "N8N_OTEL_EXPORTER_OTLP_HEADERS") | .name)]'
+
+# ── Custom image and pull secrets ─────────────────────────────────────────────
+# n8n_image_repository swaps the image on the three n8n containers (not the
+# runner sidecar, which has its own image), and n8n_image_pull_secrets hands the
+# ServiceAccount to the module: the chart renders none and the pods run as the
+# module's n8n-pull account.
+scenario custom-image -var=n8n_image_repository=registry.test.example.com/n8n -var=n8n_image_tag=3.4.1 -var='n8n_image_pull_secrets=["regcred"]'
+check custom-image "the repository and tag reach the three n8n containers, and the sidecar keeps its own image" \
+  '[pods[] as $p | ctr($p; $p).image] == ["registry.test.example.com/n8n:3.4.1", "registry.test.example.com/n8n:3.4.1", "registry.test.example.com/n8n:3.4.1"]
+   and (ctr("n8n-worker"; "task-runner").image == "n8nio/runners:3.4.1")'
+check custom-image "the chart renders no ServiceAccount and every pod runs as the module's n8n-pull account" \
+  '(objs("ServiceAccount") | length == 0) and ([pods[] as $p | dep($p).spec.template.spec.serviceAccountName] == ["n8n-pull", "n8n-pull", "n8n-pull"])'
+
+# ── Caller-managed Secrets ────────────────────────────────────────────────────
+# The chart reads N8N_ENCRYPTION_KEY from the caller's Secret, the database
+# password from the caller's Secret, and the Redis AUTH token from the caller's
+# Secret, each by the name and key the module sends.
+cat >"$tmp/caller-secrets.tfvars.json" <<'EOT'
+{
+  "n8n_encryption_key": null,
+  "n8n_encryption_key_secret_ref": {"name": "caller-core"},
+  "db_password": null,
+  "db_password_secret_ref": {"name": "caller-db", "key": "pg-pass"},
+  "redis_auth_token_secret_ref": {"name": "caller-redis", "key": "redis-pass"},
+  "redis_username": "n8n-acl",
+  "redis_port": 6380,
+  "redis_key_prefix": "acme",
+  "n8n_redis_timeout_threshold": 30000,
+  "n8n_queue_worker_lock_duration": 120000,
+  "n8n_queue_worker_lock_renew_time": 20000,
+  "n8n_queue_worker_stalled_interval": 60000
+}
+EOT
+scenario caller-secrets -var-file="$tmp/caller-secrets.tfvars.json"
+check caller-secrets "N8N_ENCRYPTION_KEY, the database password and the Redis AUTH token are read from the caller's Secrets by the names and keys sent" \
+  '[pods[] as $p | [ctr($p; $p).env[]? | select(.name == "N8N_ENCRYPTION_KEY" or .name == "DB_POSTGRESDB_PASSWORD" or .name == "QUEUE_BULL_REDIS_PASSWORD") | [.name, .valueFrom.secretKeyRef.name, .valueFrom.secretKeyRef.key]] | sort]
+   == ([1, 2, 3] | map([["DB_POSTGRESDB_PASSWORD", "caller-db", "pg-pass"], ["N8N_ENCRYPTION_KEY", "caller-core", "N8N_ENCRYPTION_KEY"], ["QUEUE_BULL_REDIS_PASSWORD", "caller-redis", "redis-pass"]]))'
+check caller-secrets "the Redis port, ACL user, key prefix, timeout threshold and the three worker lock settings are in the shared ConfigMap" \
+  'cm("n8n") | [.QUEUE_BULL_REDIS_PORT, .QUEUE_BULL_REDIS_USERNAME, .N8N_REDIS_KEY_PREFIX, .QUEUE_BULL_PREFIX, .QUEUE_BULL_REDIS_TIMEOUT_THRESHOLD, .QUEUE_WORKER_LOCK_DURATION, .QUEUE_WORKER_LOCK_RENEW_TIME, .QUEUE_WORKER_STALLED_INTERVAL]
+   == ["6380", "n8n-acl", "acme", "acme", "30000", "120000", "20000", "60000"]'
+
+# ── Rolling main, sidecars ────────────────────────────────────────────────────
+cat >"$tmp/sidecars.tfvars.json" <<'EOT'
+{
+  "n8n_main_strategy": "RollingUpdate",
+  "n8n_extra_containers": [{"name": "log-shipper", "image": "registry.test.example.com/shipper:1", "ports": [{"container_port": 9000, "name": "metrics"}], "resources": {"cpu_request": "50m", "memory_limit": "64Mi"}}],
+  "n8n_extra_init_containers": [{"name": "warm", "image": "busybox:1.36", "command": ["true"]}]
+}
+EOT
+scenario sidecars -var-file="$tmp/sidecars.tfvars.json"
+check sidecars "main rolls with maxSurge 0 and maxUnavailable 1" \
+  'dep("n8n-main").spec.strategy == {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}'
+check sidecars "the extra container (resources flattened to requests and limits) and the init container reach all three pods" \
+  '[pods[] as $p | dep($p).spec.template.spec | [[.containers[] | select(.name == "log-shipper") | [.ports[0].containerPort, .resources]], [.initContainers[]?.name]]]
+   == ([1, 2, 3] | map([[[9000, {"requests": {"cpu": "50m"}, "limits": {"memory": "64Mi"}}]], ["warm"]]))'
 
 # ── Reserved env names: the [chart] / [module] tags ───────────────────────────
 # locals.tf n8n_managed_env_names tags every exact name with what else would
