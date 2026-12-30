@@ -9,7 +9,7 @@
 # a cluster.
 #
 # Run: terraform test
-#   (from modules/tls-letsencrypt/, requires terraform >= 1.11)
+#   (from modules/tls-letsencrypt/, requires terraform >= 1.13)
 
 mock_provider "kubectl" {}
 

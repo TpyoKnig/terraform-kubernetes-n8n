@@ -10,7 +10,7 @@
 # still applies into a cluster whose zone is managed elsewhere.
 #
 # Run: terraform test
-#   (from examples/homelab-cloudflare-split-ingress/, mocks require terraform >= 1.11)
+#   (from examples/homelab-cloudflare-split-ingress/, mocks require terraform >= 1.13)
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}

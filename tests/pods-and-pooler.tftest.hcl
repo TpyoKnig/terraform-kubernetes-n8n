@@ -13,7 +13,7 @@
 # tests/scripts/smoke-test.sh instead.
 #
 # Run: terraform test
-#   (from the module root - requires terraform >= 1.11)
+#   (from the module root - requires terraform >= 1.13)
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
@@ -2198,8 +2198,8 @@ run "dns_config_renders_ndots" {
 }
 
 # A valueless option is valid in the pod spec (edns0, single-request-reopen).
-# The ndots validation once chained || and &&, which Terraform 1.11 (the floor)
-# evaluates eagerly, so `tonumber(null)` failed the plan. Ported from
+# The ndots validation once chained || and &&, which Terraform before 1.12
+# evaluated eagerly (the floor is 1.13, where both forms behave the same), so `tonumber(null)` failed the plan. Ported from
 # n8n-io/terraform-aws-n8n#179; run on the floor binary as well.
 run "dns_config_accepts_a_valueless_option_beside_ndots" {
   command = plan

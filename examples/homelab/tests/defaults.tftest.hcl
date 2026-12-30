@@ -17,7 +17,7 @@
 # reaching into resources whose attributes the mock provider defers.
 #
 # Run: terraform test
-#   (from examples/homelab/, mocks require terraform >= 1.11)
+#   (from examples/homelab/, mocks require terraform >= 1.13)
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}

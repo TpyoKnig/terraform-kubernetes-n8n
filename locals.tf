@@ -10,7 +10,7 @@ locals {
   # repository half: no tag, no digest. Shared by the validations on
   # n8n_image_repository and n8n_task_runner_image_repository (variables.tf),
   # so the two cannot drift. A validation may reference a local since
-  # Terraform 1.9, and the floor is 1.11. Reading it in pieces, since it is one
+  # Terraform 1.9, and the floor is 1.13. Reading it in pieces, since it is one
   # long line by necessity:
   #
   #   label = [A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?

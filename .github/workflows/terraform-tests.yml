@@ -47,19 +47,18 @@ env:
   # TOFU_VERSION, its own independent pin (see the comment on that variable).
   #
   # The `test-floor` job also runs the `terraform test` suites on
-  # TF_FLOOR_VERSION, a release the module's `>= 1.11` floor admits (the
-  # newest 1.11.x patch, not the lowest one the constraint itself would
+  # TF_FLOOR_VERSION, a release the module's `>= 1.13` floor admits (the
+  # newest 1.13.x patch, not the lowest one the constraint itself would
   # accept).
   # A floor CI never runs is a claim nobody is checking, and this repo has
   # already been bitten by the specific version-skew hazard that hides behind
-  # one: Terraform's `&&`/`||` do not short-circuit before 1.12 (see
-  # AGENTS.md), one minor above this floor, so the seven examples'
-  # `shared_storage_class` validation failed on 1.11.4 while CI's own
-  # newer-than-1.12 pin passed it silently. `tests/scripts/check-terraform-floor.sh`
+  # one: Terraform's `&&`/`||` did not short-circuit before 1.12 (see
+  # AGENTS.md), so the examples' `shared_storage_class` validation once
+  # failed on a 1.11 floor while CI's own newer pin passed it silently. `tests/scripts/check-terraform-floor.sh`
   # fails the job if TF_FLOOR_VERSION and every versions.tf's
   # required_version ever drift apart at major.minor granularity.
   TF_VERSION: "1.17.2"
-  TF_FLOOR_VERSION: "1.11.4"
+  TF_FLOOR_VERSION: "1.13.5"
   # OpenTofu is a second supported consumer of this module (published to
   # both the Terraform and OpenTofu registries), tracked here as its own
   # pin rather than reusing TF_VERSION: the two tools version independently
