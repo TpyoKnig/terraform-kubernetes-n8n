@@ -249,7 +249,7 @@ tofu|opentofu/opentofu|TOFU_VERSION
 EOF
 
 # Match the CLI renderer to the Helm SDK in the root lock's Helm provider.
-pinned_helm="$(sed -n 's/^[[:space:]]*HELM_VERSION:[[:space:]]*"\(v[0-9][^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
+pinned_helm="$(sed -n 's/^[[:space:]]*HELM_VERSION:[[:space:]]*"\(v\{0,1\}[0-9][^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
 pinned_helm_provider="$(sed -n '/provider "registry.terraform.io\/hashicorp\/helm" {/,/^}/s/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' .terraform.lock.hcl | head -1)"
 latest_helm="$(curl -sf --max-time 15 "https://raw.githubusercontent.com/hashicorp/terraform-provider-helm/v${pinned_helm_provider}/go.mod" | awk '$1 == "helm.sh/helm/v3" { print $2; exit }')" || latest_helm=""
 compare_pin "cli/helm (hashicorp/helm ${pinned_helm_provider} SDK)" "$pinned_helm" "$latest_helm"
