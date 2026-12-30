@@ -11,7 +11,7 @@
 # should not is as bad as one that never fires.
 #
 # The root suite covers the other half: that the root instantiates the module at
-# all, and only when k8s_capacity_check_enabled is true (tests/defaults.tftest.hcl).
+# all, and only when k8s_capacity_check_enabled is true (tests/*.tftest.hcl).
 #
 # The rest of this suite, every run that overrides data.kubernetes_nodes.capacity,
 # lives in tests/opentofu-gaps/override-data-field-gap.tftest.hcl instead: a

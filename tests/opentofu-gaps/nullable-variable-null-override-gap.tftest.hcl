@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TpyoKnig
 # SPDX-License-Identifier: MIT
 
-# Isolated out of tests/defaults.tftest.hcl because OpenTofu v1.13.2's
+# Isolated out of the root suite (tests/*.tftest.hcl) because OpenTofu v1.13.2's
 # `tofu test` does not fall an explicit null, set through a run's own
 # `variables` block, back to a `nullable = false` input's declared default.
 # OpenTofu's own language documentation and real Terraform both agree the
@@ -43,7 +43,7 @@ variables {
   # cnpg is the default backend and no backup is the default state, so
   # check.cnpg_has_no_backup_configured fires on every run that has not
   # configured one. Acknowledged here for the same reason
-  # tests/defaults.tftest.hcl acknowledges it file-wide.
+  # every root suite file acknowledges it file-wide.
   cnpg_backup_acknowledged = true
 }
 

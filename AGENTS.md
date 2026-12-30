@@ -217,9 +217,18 @@ directly? Unset them first.
 
 ### 2. Unit + integration tests via `terraform test`
 
-- `tests/defaults.tftest.hcl` is the canonical plan-time test suite.
-  It mocks every provider (`kubernetes`, `helm`, `kubectl`, `random`, `time`),
-  so it runs with no cluster, no credentials and no network, and is safe in CI.
+- `tests/*.tftest.hcl` is the canonical plan-time test suite, split by concern
+  into shards (`workload`, `data-and-scaling`, `pods-and-pooler`,
+  `chart-and-env`) so CI can run them as parallel jobs: the root suite alone
+  took over 35 minutes in one job. Each file carries its own `mock_provider`
+  and `variables` header and mocks every provider (`kubernetes`, `helm`,
+  `kubectl`, `random`, `time`), so it runs with no cluster, no credentials and
+  no network, and is safe in CI. `task test` runs every file; the
+  shard-to-file map lives in `tests/scripts/test-shards.sh`, and a new
+  `tests/*.tftest.hcl` must be added to it (`task test-shards` and the
+  `test-shards` CI job fail otherwise). Add a run to the file whose concern it
+  belongs to, and split a file again when its shard drifts past about 20
+  minutes on the runner.
 - `mock_provider` is file-scoped, and a mocked value can only hold one shape per
   file. Put a run in its own file when it needs a different mocked shape rather
   than widening the shared mock, which silently weakens every other run reading
@@ -636,7 +645,7 @@ the pinned versions this lock file resolves to.
    Prefer adding validation for new inputs, but align with existing patterns in
    `variables.tf` and avoid redundant checks.
 2. Surface it on the resource(s) that consume it.
-3. Add an `assert` in `tests/defaults.tftest.hcl` (and the relevant example
+3. Add an `assert` in the matching `tests/*.tftest.hcl` shard (and the relevant example
    test file if the variable is exercised by an example). See *Known mock
    provider limitations* below for guidance when end-to-end wiring cannot be
    tested under mocks.

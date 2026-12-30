@@ -410,6 +410,17 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   moved here because "use the typed input" was the wrong advice for them. The
   s3 half of upstream's change needs nothing: chart 2.0 has no `s3` block and
   the module sends none.
+- CI shards the root test suite. `tests/defaults.tftest.hcl` (609 runs, 35 to
+  60 minutes in one job, enough to hit the runner's 60-minute cap) is split by
+  concern into `tests/workload.tftest.hcl`, `tests/data-and-scaling.tftest.hcl`,
+  `tests/pods-and-pooler.tftest.hcl` and `tests/chart-and-env.tftest.hcl`, each
+  with its own `mock_provider` and `variables` header, and the `test`,
+  `test-floor` and `test-opentofu` jobs run one shard per matrix entry with
+  `-filter`, in parallel. Their root check names change from `(.)` to
+  `(. / <shard>)`. `tests/scripts/test-shards.sh` holds the shard map and a new
+  `test-shards` job (and `task test-shards`) fails when a root test file is in
+  no shard. `task test` still runs every file. No run was added, removed or
+  renamed.
 
 ### Fixed
 

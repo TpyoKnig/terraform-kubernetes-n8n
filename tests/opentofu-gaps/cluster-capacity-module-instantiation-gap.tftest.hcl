@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TpyoKnig
 # SPDX-License-Identifier: MIT
 
-# Isolated out of tests/defaults.tftest.hcl's
+# Isolated out of tests/workload.tftest.hcl's
 # "kubernetes_ingress_serves_one_host_by_default" run (which keeps its other
 # two assertions there) because OpenTofu v1.13.2's `tofu test` cannot resolve
 # length(module.cluster_capacity) for this count-conditioned module: it
@@ -48,7 +48,7 @@ variables {
   # cnpg is the default backend and no backup is the default state, so
   # check.cnpg_has_no_backup_configured fires on every run that has not
   # configured one. Acknowledged here for the same reason
-  # tests/defaults.tftest.hcl acknowledges it file-wide.
+  # every root suite file acknowledges it file-wide.
   cnpg_backup_acknowledged = true
 }
 
