@@ -185,10 +185,10 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   `terraform test -json` with a second set of mock overrides; this module
   already had the `terraform console` extraction, so it is reused and no
   `tests/helm-render.tftest.hcl` is added. No change for callers.
-- `tests/scripts/check-version-drift.sh` reports the CI Helm and OpenTofu pins
-  (`HELM_VERSION`, which the `helm-render` job renders the chart with, and
-  `TOFU_VERSION`) against their latest releases, like the other CI tools, and
-  `docs/versioning.md` lists both as checked.
+- `tests/scripts/check-version-drift.sh` verifies `HELM_VERSION` matches the
+  Helm v3 SDK used by the root-locked `hashicorp/helm` provider and reports
+  `TOFU_VERSION` against its latest release; `docs/versioning.md` lists both
+  as checked.
 
 ### Changed
 

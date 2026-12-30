@@ -26,9 +26,10 @@
 # is how a retired values key or an env-name clash shows up.
 #
 # Requires: terraform (initialized with `terraform init -backend=false` at
-# the module root first), helm, jq, openssl (used to generate a throwaway
-# CA certificate for the postgres TLS scenario). No cluster, no credentials,
-# no plan or apply.
+# the module root first), the exact Helm version in HELM_VERSION in
+# .github/workflows/terraform-tests.yml, jq, and openssl (used to generate a
+# throwaway CA certificate for the postgres TLS scenario). No cluster,
+# no credentials, no plan or apply.
 #
 # N8N_CHART_DIR: render a local chart checkout instead of `helm pull`-ing the
 # pinned n8n_chart_version. Useful against a chart still in review. The
@@ -57,6 +58,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 for tool in terraform helm jq openssl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Required tool missing: $tool" >&2; exit 1; }
 done
+
+WORKFLOW=".github/workflows/terraform-tests.yml"
+PINNED_HELM="$(sed -n 's/^[[:space:]]*HELM_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORKFLOW" | head -1)"
+if [[ -z "$PINNED_HELM" ]]; then
+  echo "Could not read HELM_VERSION from $WORKFLOW" >&2
+  exit 1
+fi
+INSTALLED_HELM="$(helm version --short 2>/dev/null | sed 's/+.*//')" || {
+  echo "Could not determine the installed Helm version" >&2
+  exit 1
+}
+if [[ "$INSTALLED_HELM" != "$PINNED_HELM" ]]; then
+  echo "Helm version mismatch: installed $INSTALLED_HELM, CI pins $PINNED_HELM in $WORKFLOW" >&2
+  exit 1
+fi
 
 tmp=$(mktemp -d)
 if [[ "${KEEP_TMP:-}" == 1 ]]; then

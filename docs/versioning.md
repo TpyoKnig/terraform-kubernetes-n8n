@@ -163,7 +163,7 @@ credentials and no cluster:
   `helm/helm` matched to the Helm v3 dependency in the root-locked
   `hashicorp/helm` provider's tagged `go.mod`; `checkov` via PyPI, since it is
   pinned as a pip version rather than a GitHub release tag; and `markdownlint-cli`
-  via npm. `task chart-check` uses the same Helm CLI pin as CI.
+  via npm). `task chart-check` enforces the same Helm CLI pin as CI.
   GitHub release lookups send the workflow's per-run `GH_TOKEN` (or
   `GITHUB_TOKEN`) to `api.github.com` only, and only when set, so
   unauthenticated rate limits do not fail them. The provider's tagged `go.mod`
