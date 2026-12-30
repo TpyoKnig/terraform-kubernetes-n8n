@@ -700,7 +700,7 @@ helm history n8n -n <namespace>                          # newest revision: depl
 kubectl get pods -n <namespace>                          # every pod Ready
 kubectl get configmap -n <namespace> n8n n8n-main n8n-worker n8n-webhook-processor n8n-task-runner
 kubectl get secret -n <namespace> n8n-task-runner-token  # task runners on only
-kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # 3.7.6
+kubectl exec -n <namespace> <main-pod> -c n8n-main -- n8n --version   # should match n8n_image_tag
 ```
 
 Then check that a Webhook node shows your public address rather than

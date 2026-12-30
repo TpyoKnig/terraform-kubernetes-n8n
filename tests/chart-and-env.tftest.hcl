@@ -459,6 +459,11 @@ run "chart_version_accepts_a_later_minor" {
     condition     = helm_release.n8n[0].version == "2.1.0" && join(".", local.n8n_chart_version_parts) == "2.1.0"
     error_message = "A later chart 2.x minor must be accepted and installed as named."
   }
+
+  assert {
+    condition     = local.k8s_values_image.image.tag == "3.7.6"
+    error_message = "Changing the chart version must not change the independently pinned n8n image tag."
+  }
 }
 
 # The refusal is scoped to 2.0.0-rc.N: a later prerelease is a pin the caller
