@@ -367,7 +367,7 @@ run "the_chart_and_image_pins_are_the_chart_2_0_pair" {
   }
 
   assert {
-    condition     = helm_release.n8n.version == "2.0.0"
+    condition     = helm_release.n8n[0].version == "2.0.0"
     error_message = "The n8n release must install the pinned chart version."
   }
 
@@ -457,7 +457,7 @@ run "chart_version_accepts_a_later_minor" {
   }
 
   assert {
-    condition     = helm_release.n8n.version == "2.1.0" && join(".", local.n8n_chart_version_parts) == "2.1.0"
+    condition     = helm_release.n8n[0].version == "2.1.0" && join(".", local.n8n_chart_version_parts) == "2.1.0"
     error_message = "A later chart 2.x minor must be accepted and installed as named."
   }
 }
@@ -472,7 +472,7 @@ run "chart_version_accepts_a_later_release_candidate" {
   }
 
   assert {
-    condition     = helm_release.n8n.version == "2.1.0-rc.1" && join(".", local.n8n_chart_version_parts) == "2.1.0-rc.1"
+    condition     = helm_release.n8n[0].version == "2.1.0-rc.1" && join(".", local.n8n_chart_version_parts) == "2.1.0-rc.1"
     error_message = "Only the 2.0.0 release candidates are refused; 2.1.0-rc.1 must be accepted."
   }
 }
@@ -482,6 +482,35 @@ run "chart_version_accepts_a_later_release_candidate" {
 # starts a runner anyway and stops at startup with a missing runner token, so the
 # release would never become ready. The precondition on helm_release.n8n moves
 # that failure to plan time for any pin that reads as a version below 3.0.
+
+run "default_release_rejects_an_image_tag_overlay" {
+  command = plan
+
+  variables {
+    n8n_image_tag         = "3.4.1"
+    n8n_extra_helm_values = <<-YAML
+      image:
+        tag: "2.49.6"
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "infrastructure_only_rejects_an_image_tag_overlay_before_chart_install" {
+  command = plan
+
+  variables {
+    create_n8n_workload   = false
+    n8n_image_tag         = "3.4.1"
+    n8n_extra_helm_values = <<-YAML
+      image:
+        tag: "2.49.6"
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
 
 run "image_tag_rejects_n8n_2_x_on_chart_2_x" {
   command = plan
@@ -666,7 +695,7 @@ run "chart_major_3_is_exempt_from_the_n8n_3_floor" {
   }
 
   assert {
-    condition     = local.n8n_image_version_core == ["2", "49"] && helm_release.n8n.version == "3.0.0"
+    condition     = local.n8n_image_version_core == ["2", "49"] && helm_release.n8n[0].version == "3.0.0"
     error_message = "Chart 3.x must plan with an n8n 2.x tag: the n8n 3.0 floor belongs to chart major 2 only."
   }
 }
@@ -2428,12 +2457,12 @@ run "helm_atomic_is_off_by_default" {
   command = plan
 
   assert {
-    condition     = var.n8n_helm_atomic == false && helm_release.n8n.atomic == false
+    condition     = var.n8n_helm_atomic == false && helm_release.n8n[0].atomic == false
     error_message = "n8n_helm_atomic must default to false, and the n8n release must follow it."
   }
 
   assert {
-    condition     = helm_release.n8n.cleanup_on_fail == false
+    condition     = helm_release.n8n[0].cleanup_on_fail == false
     error_message = "cleanup_on_fail must stay false whatever atomic is: Helm runs it before any rollback and it deletes every object the failed revision created, including the ConfigMaps and Secrets the updated Deployments already reference."
   }
 }
@@ -2447,12 +2476,12 @@ run "helm_atomic_true_turns_on_atomic_only" {
   }
 
   assert {
-    condition     = helm_release.n8n.atomic == true
+    condition     = helm_release.n8n[0].atomic == true
     error_message = "n8n_helm_atomic = true must reach the n8n release's atomic argument."
   }
 
   assert {
-    condition     = helm_release.n8n.cleanup_on_fail == false
+    condition     = helm_release.n8n[0].cleanup_on_fail == false
     error_message = "n8n_helm_atomic must not switch cleanup_on_fail on: with atomic the rollback removes those objects anyway, so it adds nothing."
   }
 

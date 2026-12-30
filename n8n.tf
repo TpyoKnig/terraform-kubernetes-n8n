@@ -308,19 +308,20 @@ resource "kubernetes_secret" "n8n_ca_bundle" {
 
 locals {
   n8n_binary_data_config_map_name = "n8n-binary-data"
+  n8n_binary_data_config_data = {
+    N8N_DEFAULT_BINARY_DATA_MODE = "filesystem"
+  }
 }
 
 resource "kubernetes_config_map_v1" "n8n_binary_data" {
-  count = var.n8n_binary_data_mode == "filesystem" ? 1 : 0
+  count = var.create_n8n_workload && var.n8n_binary_data_mode == "filesystem" ? 1 : 0
 
   metadata {
     name      = local.n8n_binary_data_config_map_name
     namespace = local.namespace_name
   }
 
-  data = {
-    N8N_DEFAULT_BINARY_DATA_MODE = "filesystem"
-  }
+  data = local.n8n_binary_data_config_data
 }
 
 # ── Service account ───────────────────────────────────────────────────────────
@@ -337,7 +338,7 @@ resource "kubernetes_config_map_v1" "n8n_binary_data" {
 # field unset, and an unset ServiceAccount field means the pod mounts the token.
 
 resource "kubernetes_service_account_v1" "n8n" {
-  count = local.n8n_manages_service_account ? 1 : 0
+  count = var.create_n8n_workload && local.n8n_manages_service_account ? 1 : 0
 
   metadata {
     name      = local.n8n_service_account_name
@@ -394,7 +395,27 @@ locals {
   n8n_image_needs_n8n_3_error = local.n8n_image_version_core == null ? "" : "The pinned n8n image reads as version ${local.n8n_image_version_core[0]}.${local.n8n_image_version_core[1]} (from n8n_image_tag, or from n8n_task_runner_image_tag for a custom image whose tag carries no version), but n8n chart 2.x needs n8n 3.x: it configures task runners the way n8n 3.x expects, and an n8n 2.x main stops at startup with a missing runner token. Set n8n_image_tag to an n8n 3.x version, or leave it null to use the chart's own version. Upgrading from n8n 2.x is one-way: n8n 3.0 changes the database on its first start, so back up the database and the encryption key first; see docs/upgrading-n8n.md."
 }
 
+# The values helm_release.n8n receives, one YAML document per element, later
+# documents overriding earlier ones. A local so the n8n_helm_values output
+# returns exactly the same list: with create_n8n_workload = false there is no
+# release and the caller installs the chart with these values instead.
+locals {
+  n8n_helm_values = compact([
+    yamlencode(local.k8s_values_final),
+    var.n8n_extra_helm_values,
+  ])
+
+  # Shared by the precondition on helm_release.n8n and, in infrastructure-only
+  # mode, the one on the n8n_helm_values output, so the two cannot drift.
+  # n8n_extra_helm_values rejects image.tag, so this is also the effective tag.
+  n8n_image_rule_ok = local.n8n_image_version_core == null ? true : (tonumber(local.n8n_chart_version_parts[0]) == 2 ? tonumber(local.n8n_image_version_core[0]) >= 3 : true)
+}
+
+# Skipped when create_n8n_workload = false (infrastructure-only mode): the
+# n8n_helm_values output carries the same values for the caller to install.
 resource "helm_release" "n8n" {
+  count = var.create_n8n_workload ? 1 : 0
+
   name = "n8n"
 
   # Two repository schemes, two shapes. An oci:// reference is resolved
@@ -411,10 +432,7 @@ resource "helm_release" "n8n" {
   namespace        = local.namespace_name
   create_namespace = false
 
-  values = compact([
-    yamlencode(local.k8s_values_final),
-    var.n8n_extra_helm_values,
-  ])
+  values = local.n8n_helm_values
 
   timeout       = var.n8n_helm_timeout
   wait          = true
@@ -456,7 +474,7 @@ resource "helm_release" "n8n" {
     # n8n_image_tag is never checked, because the chart's own n8n 3.x
     # appVersion applies, and a tag with no version cannot be judged.
     precondition {
-      condition     = local.n8n_image_version_core == null ? true : (tonumber(local.n8n_chart_version_parts[0]) == 2 ? tonumber(local.n8n_image_version_core[0]) >= 3 : true)
+      condition     = local.n8n_image_rule_ok
       error_message = local.n8n_image_needs_n8n_3_error
     }
   }
@@ -540,7 +558,7 @@ resource "helm_release" "n8n" {
 # The selector references helm_release.n8n.name, which orders each budget
 # after the release on create and before it on destroy.
 resource "kubernetes_pod_disruption_budget_v1" "n8n_webhook" {
-  count = var.n8n_webhook_pdb_enabled ? 1 : 0
+  count = var.create_n8n_workload && var.n8n_webhook_pdb_enabled ? 1 : 0
 
   metadata {
     name      = "n8n-webhook-processor"
@@ -554,14 +572,14 @@ resource "kubernetes_pod_disruption_budget_v1" "n8n_webhook" {
       match_labels = {
         "app.kubernetes.io/name"      = "n8n"
         "app.kubernetes.io/component" = "webhook-processor"
-        "app.kubernetes.io/instance"  = helm_release.n8n.name
+        "app.kubernetes.io/instance"  = helm_release.n8n[0].name
       }
     }
   }
 }
 
 resource "kubernetes_pod_disruption_budget_v1" "n8n_worker" {
-  count = var.n8n_worker_pdb_enabled ? 1 : 0
+  count = var.create_n8n_workload && var.n8n_worker_pdb_enabled ? 1 : 0
 
   metadata {
     name      = "n8n-worker"
@@ -575,7 +593,7 @@ resource "kubernetes_pod_disruption_budget_v1" "n8n_worker" {
       match_labels = {
         "app.kubernetes.io/name"      = "n8n"
         "app.kubernetes.io/component" = "worker"
-        "app.kubernetes.io/instance"  = helm_release.n8n.name
+        "app.kubernetes.io/instance"  = helm_release.n8n[0].name
       }
     }
   }
@@ -615,7 +633,7 @@ resource "kubernetes_pod_disruption_budget_v1" "n8n_worker" {
 # correctly" contract as every other n8n_extra_helm_values override that
 # duplicates a typed input.
 resource "kubernetes_ingress_v1" "n8n_webhook_supplementary" {
-  count = var.create_ingress && local.n8n_ingress_rendered && length(local.n8n_unrouted_webhook_prefixes) > 0 ? 1 : 0
+  count = var.create_n8n_workload && var.create_ingress && local.n8n_ingress_rendered && length(local.n8n_unrouted_webhook_prefixes) > 0 ? 1 : 0
 
   metadata {
     name        = "n8n-webhook-processor-supplementary"
@@ -666,6 +684,18 @@ resource "kubernetes_ingress_v1" "n8n_webhook_supplementary" {
   depends_on = [helm_release.n8n]
 }
 
+
+# ── Infrastructure-only diagnostics ───────────────────────────────────────────
+# Warnings, not errors: both inputs are legitimate in the mode, they just stop
+# short of what the caller might expect, because the module creates the object
+# only alongside the release it fronts.
+
+check "infrastructure_only_ignores_metrics_lan_expose" {
+  assert {
+    condition     = var.create_n8n_workload ? true : !var.metrics_lan_expose.enabled
+    error_message = "metrics_lan_expose.enabled = true has no effect while create_n8n_workload = false: the LAN Service selects n8n's main pod and is created only with the release. Create it yourself once n8n is installed."
+  }
+}
 
 # ── OpenTelemetry diagnostic check ─────────────────────────────────────────
 # Warns at plan time when any n8n_otel_* tuning variable is set while the

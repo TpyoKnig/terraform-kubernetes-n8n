@@ -96,3 +96,45 @@ output "backing_services" {
     binary_storage = var.n8n_binary_data_mode
   }
 }
+
+# ── Infrastructure-only mode ──────────────────────────────────────────────────
+# Meant for create_n8n_workload = false, where a caller installs the chart
+# themselves. Populated in both modes.
+
+output "n8n_helm_values" {
+  description = "The Helm values the module passes to its own n8n release, one YAML document per list element, applied in order (later elements override earlier ones): the module's values, then n8n_extra_helm_values when set. Meant for infrastructure-only mode (create_n8n_workload = false), where you install the chart. Use n8n_chart_repository, n8n_chart_version and namespace for chart coordinates. For oci:// repositories, use the repository URL followed by /n8n; for https:// repositories, use chart n8n with --repo set to the repository URL. Keep the release name n8n and the namespace output because Service, Secret and ConfigMap names assume both. Values contain Secret references, not credentials, but can expose n8n_extra_env literals and other inputs, so this output is sensitive."
+  value       = local.n8n_helm_values
+  sensitive   = true
+
+  # helm_release.n8n carries this rule on the default path. With
+  # create_n8n_workload = false the release has no instance and its
+  # precondition never runs, so the output owns it there. Applied in that mode
+  # only, so each path has one owner for the error.
+  precondition {
+    condition     = var.create_n8n_workload ? true : local.n8n_image_rule_ok
+    error_message = local.n8n_image_needs_n8n_3_error
+  }
+}
+
+output "n8n_chart_repository" {
+  description = "Repository of the n8n Helm chart: the n8n_chart_repository input, which the module's own release installs from. An oci:// value is installed as the repository followed by /n8n; an https:// value as chart n8n with --repo set to the repository. In infrastructure-only mode, install from here at n8n_chart_version with n8n_helm_values."
+  value       = var.n8n_chart_repository
+}
+
+output "n8n_chart_version" {
+  description = "Version of the n8n Helm chart: the n8n_chart_version input, which the module's own release installs. n8n_helm_values is written for exactly this version."
+  value       = var.n8n_chart_version
+}
+
+output "n8n_config_maps" {
+  description = "ConfigMaps the n8n release mounts or references, as a map of name to data: the task runner launcher config (when n8n_task_runners_enabled) and the binary data mode (when n8n_binary_data_mode = \"filesystem\"). With create_n8n_workload = false, create each entry in the namespace output before installing the chart; an empty map means none. The output reflects module-managed names and data; conflicting n8n_extra_helm_values overrides of those references are rejected."
+  value = merge(
+    var.n8n_task_runners_enabled ? { "${local.cnpg_release_name}-task-runners" = local.task_runners_config_data } : {},
+    var.n8n_binary_data_mode == "filesystem" ? { (local.n8n_binary_data_config_map_name) = local.n8n_binary_data_config_data } : {},
+  )
+}
+
+output "n8n_service_account" {
+  description = "The ServiceAccount the n8n release runs as when n8n_image_pull_secrets is set: its name and the pull Secrets it must carry. Null when n8n_image_pull_secrets is empty, where the chart creates its own account. The module creates the account on the default path; with create_n8n_workload = false it does not, and the values name it with serviceAccount.create = false, so you create it first."
+  value       = local.n8n_manages_service_account ? { name = local.n8n_service_account_name, image_pull_secrets = var.n8n_image_pull_secrets } : null
+}

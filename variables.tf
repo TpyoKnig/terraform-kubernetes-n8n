@@ -258,6 +258,13 @@ variable "create_namespace" {
   nullable    = false
 }
 
+variable "create_n8n_workload" {
+  description = "When true (the default), the module deploys n8n: the Helm release and everything that belongs to the running application. Set to false for infrastructure-only mode, the counterpart of terraform-aws-n8n's create_kubernetes_resources: the module then provisions only what n8n needs before it can be deployed and a cluster operator (Helm, Argo CD, Flux) installs the chart themselves. In that mode it creates the namespace only when create_namespace is true; CloudNativePG and its readiness Job only when postgres_backend = \"cnpg\", with the optional Pooler gated by cnpg_pooler_enabled and optional CNPG LAN Service gated by cnpg_lan_expose.enabled; and Valkey only when redis_backend = \"valkey\". It keeps module-owned Secrets the n8n release reads, subject to their inputs and caller-owned Secret references. On external backends the password Secrets are yours: n8n-db-secret and n8n-redis-secret are never created in this mode. Skipped: the n8n Helm release (and with it the Ingress, ScaledObject and chart HPA it renders), the webhook supplementary Ingress and HorizontalPodAutoscaler, both PodDisruptionBudgets, the task-runner and binary-data ConfigMaps, the image-pull ServiceAccount, and the metrics LAN Service. Whatever the skipped objects would have contained is exposed by n8n_helm_values, n8n_config_maps and n8n_service_account. With the default (true) the plan is unchanged. Meant for new deployments: setting it to false on a running deployment uninstalls n8n. Rejected in this mode on external backends: a literal db_password (use db_password_secret_ref) and redis_auth_token (use redis_auth_token_secret_ref). See docs/infrastructure-only.md."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "k8s_namespace_labels" {
   description = "Labels stamped on the namespace the module creates, merged over its own (last write wins). Ignored when create_namespace = false, where the namespace and its labels belong to whoever made it. This is the route to Pod Security Admission: {\"pod-security.kubernetes.io/enforce\" = \"restricted\", \"pod-security.kubernetes.io/enforce-version\" = \"latest\"}. The enforce label has to sit on the namespace, an object the caller could not otherwise reach on the path where this module creates it, so the only route to a PSS-enforced deployment was to stop letting the module create the namespace at all."
   type        = map(string)
@@ -376,14 +383,6 @@ variable "n8n_extra_helm_values" {
   }
 
   validation {
-    condition = try(
-      !contains(keys(try(yamldecode(var.n8n_extra_helm_values).image, {})), "tag"),
-      true
-    )
-    error_message = "n8n_extra_helm_values must not set image.tag. Use n8n_image_tag so the plan-time image version check stays in sync."
-  }
-
-  validation {
     # These settings define the pod topology the capacity model accounts for.
     # queue mode is always on; runner enablement has a typed module input.
     condition = (
@@ -391,6 +390,48 @@ variable "n8n_extra_helm_values" {
       !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []), "enabled")
     )
     error_message = "n8n_extra_helm_values must not set queueMode.enabled or taskRunners.enabled. The module always enables queue mode and exposes runner control through n8n_task_runners_enabled, keeping pod topology and capacity accounting aligned."
+  }
+  validation {
+    condition = length(var.n8n_image_pull_secrets) == 0 ? true : (
+      can(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {}))) &&
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "name") &&
+      !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "create")
+    )
+    error_message = "When n8n_image_pull_secrets is non-empty, n8n_extra_helm_values must keep serviceAccount as a map and must not set serviceAccount.name or serviceAccount.create; the module-managed ServiceAccount output must match the chart."
+  }
+
+  validation {
+    condition = can(keys(try(yamldecode(var.n8n_extra_helm_values).image, {}))) ? (
+      !contains(
+        try(keys(try(yamldecode(var.n8n_extra_helm_values).image, {})), []),
+        "tag"
+      )
+    ) : false
+    error_message = "n8n_extra_helm_values must not set image.tag; use n8n_image_tag so the module can enforce the n8n 3.x requirement."
+  }
+
+  validation {
+    condition = var.n8n_task_runners_enabled ? (
+      can(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {}))) &&
+      !contains(
+        try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []),
+        "customConfig"
+      )
+    ) : true
+    error_message = "When n8n_task_runners_enabled is true, n8n_extra_helm_values must keep taskRunners as a map and must not set taskRunners.customConfig; the module-managed ConfigMap output must match the chart."
+  }
+
+  validation {
+    condition = var.n8n_binary_data_mode == "filesystem" ? (
+      can(keys(try(yamldecode(var.n8n_extra_helm_values).env, {}))) &&
+      alltrue([
+        for scope in ["shared", "worker"] : try(length(setintersection(
+          keys(try(yamldecode(var.n8n_extra_helm_values).env[scope], {})),
+          ["N8N_DEFAULT_BINARY_DATA_MODE", "N8N_STORAGE_PATH"]
+        )) == 0, false)
+      ])
+    ) : true
+    error_message = "When n8n_binary_data_mode is filesystem, n8n_extra_helm_values must keep env, env.shared and env.worker as maps, and must not set N8N_DEFAULT_BINARY_DATA_MODE or N8N_STORAGE_PATH there; the module-managed ConfigMap reference and shared storage path must match the chart."
   }
 }
 
@@ -1810,6 +1851,15 @@ variable "db_password" {
   type        = string
   default     = null
   sensitive   = true
+
+  # Scoped to the external path: on the cnpg path db_password is ignored, and
+  # stays accepted. In infrastructure-only mode the module does not deploy the
+  # workload that would read a Secret it wrote from this literal, so the value
+  # would sit in state for nothing the module runs (n8n-io/terraform-aws-n8n#233).
+  validation {
+    condition     = var.create_n8n_workload ? true : (var.postgres_backend == "external" ? var.db_password == null : true)
+    error_message = "db_password must be null when create_n8n_workload = false and postgres_backend = \"external\". In infrastructure-only mode the module does not deploy n8n, so a literal password would be stored in Terraform state and used by nothing it runs. Create the Secret yourself and point db_password_secret_ref at it. See docs/infrastructure-only.md."
+  }
 }
 
 variable "db_password_secret_ref" {
@@ -2230,6 +2280,13 @@ variable "redis_auth_token" {
   type        = string
   sensitive   = true
   default     = null
+
+  # Scoped to the external path, like db_password above. Ignored on the valkey
+  # path, which stays accepted.
+  validation {
+    condition     = var.create_n8n_workload ? true : (var.redis_backend == "external" ? var.redis_auth_token == null : true)
+    error_message = "redis_auth_token must be null when create_n8n_workload = false and redis_backend = \"external\". In infrastructure-only mode the module does not deploy n8n, so a literal token would be stored in Terraform state and used by nothing it runs. Create the Secret yourself and point redis_auth_token_secret_ref at it. Pods read the token at start, so restart them after you rotate it. See docs/infrastructure-only.md."
+  }
 }
 
 variable "redis_auth_token_secret_ref" {

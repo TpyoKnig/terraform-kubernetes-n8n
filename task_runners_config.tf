@@ -59,15 +59,10 @@ locals {
   }
 }
 
-resource "kubernetes_config_map_v1" "task_runners_config" {
-  count = var.n8n_task_runners_enabled ? 1 : 0
-
-  metadata {
-    name      = "${local.cnpg_release_name}-task-runners"
-    namespace = local.namespace_name
-  }
-
-  data = {
+locals {
+  # The ConfigMap's data, shared by the resource below and the n8n_config_maps output
+  # (infrastructure-only mode creates no ConfigMap; the caller does, from the output).
+  task_runners_config_data = {
     "n8n-task-runners.json" = jsonencode({
       task-runners = concat(
         [
@@ -128,6 +123,17 @@ resource "kubernetes_config_map_v1" "task_runners_config" {
       )
     })
   }
+}
+
+resource "kubernetes_config_map_v1" "task_runners_config" {
+  count = var.create_n8n_workload && var.n8n_task_runners_enabled ? 1 : 0
+
+  metadata {
+    name      = "${local.cnpg_release_name}-task-runners"
+    namespace = local.namespace_name
+  }
+
+  data = local.task_runners_config_data
 
   depends_on = [kubernetes_namespace_v1.n8n]
 }

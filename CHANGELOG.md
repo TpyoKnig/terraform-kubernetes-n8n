@@ -114,6 +114,18 @@ before you apply. The changes that need a decision or an action:
   still creates `n8n-webhook-processor-supplementary` and now sends
   `hpa.webhookProcessor.enabled = false`, because chart 2.0 would otherwise
   render a second HPA beside it.
+- **`n8n_extra_helm_values` rejects overlays that shadow values the module
+  manages**, at plan time and whether or not `create_n8n_workload` is set,
+  so the infrastructure-only outputs always match what the chart renders.
+  Rejected: `serviceAccount.name` or
+  `serviceAccount.create` while `n8n_image_pull_secrets` is non-empty;
+  `taskRunners.customConfig` while `n8n_task_runners_enabled = true`;
+  `N8N_DEFAULT_BINARY_DATA_MODE` or `N8N_STORAGE_PATH` under `env.shared` or
+  `env.worker` while `n8n_binary_data_mode = "filesystem"`; and, under the
+  same conditions, an overlay that nulls `serviceAccount`, `taskRunners`,
+  `env`, `env.shared` or `env.worker` or replaces it with a non-map. `image`
+  must stay a map in every case, and `image.tag` stays rejected. Move the
+  setting to the typed input, or drop it from the overlay.
 
 Verified live on Talos: an apply from 0.5.1 (chart `1.21.0`, n8n `2.49.6`) with
 a workflow and a credential in place planned `2 to add, 2 to change, 0 to
@@ -124,6 +136,30 @@ for about 50 seconds while main restarted; webhooks kept answering. See
 
 ### Added
 
+- Infrastructure-only mode, ported from n8n-io/terraform-aws-n8n#217 and #233.
+  `create_n8n_workload = false` (default `true`, so the plan is unchanged and
+  no resource address moves except `helm_release.n8n` -> `helm_release.n8n[0]`,
+  carried by a `moved` block) provisions the namespace when
+  `create_namespace = true`, CloudNativePG and its readiness Job when
+  `postgres_backend = "cnpg"`, the optional Pooler and CNPG LAN Service when
+  their inputs enable them, and Valkey when `redis_backend = "valkey"`. It
+  keeps module-owned Secrets the n8n release reads, subject to their inputs and
+  caller-owned Secret references, and skips the n8n Helm release (with the
+  Ingress, `ScaledObject` and HPA it renders), the supplementary webhook
+  Ingress and HPA, both `PodDisruptionBudget`s, the task-runner and
+  binary-data ConfigMaps, the image-pull ServiceAccount and the metrics LAN
+  Service. You install the chart yourself from the new outputs
+  `n8n_helm_values` (sensitive, a list of YAML documents), `n8n_chart_repository`,
+  `n8n_chart_version`, `n8n_config_maps` and `n8n_service_account`. In this
+  mode `db_password` and `redis_auth_token` are rejected on the `external`
+  backends (#233): use `db_password_secret_ref` and
+  `redis_auth_token_secret_ref`. An n8n 2.x image tag fails the plan through a
+  precondition on `n8n_helm_values`. Setting it to `false` on a running
+  deployment uninstalls n8n. Deviations from upstream: the flag is named for the
+  workload, not "Kubernetes resources", because here every resource is one;
+  the module still calls the Kubernetes API, but namespace creation and
+  Secrets depend on their inputs. No example root. See
+  [docs/infrastructure-only.md](./docs/infrastructure-only.md).
 - Ported from n8n-io/terraform-aws-n8n#206: `n8n_otel_exporter_otlp_headers_secret_ref`
   reads the OTLP header string (`N8N_OTEL_EXPORTER_OTLP_HEADERS`) from a
   caller-managed Kubernetes Secret, rendered into `env.shared` as a

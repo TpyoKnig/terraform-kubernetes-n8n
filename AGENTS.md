@@ -37,6 +37,13 @@ the CloudNativePG `Cluster` and the Valkey release when selected, the `Ingress`
 when asked, the worker `ScaledObject` when KEDA is attested, the task-runner
 `ConfigMap`, and two optional `LoadBalancer` Services.
 
+With `create_n8n_workload = false` (infrastructure-only mode) the module keeps
+the namespace, the backing services and the Secrets n8n reads, and skips the
+Helm release and every object that belongs to the running application; see
+`docs/infrastructure-only.md`. Any new resource that belongs to the
+application, not to a backing service or a Secret the release reads, gets
+`var.create_n8n_workload &&` in its `count`.
+
 **The caller owns:** the cluster, ingress controller, cert-manager and its
 `ClusterIssuer`, the CloudNativePG operator, KEDA, a default `StorageClass`,
 metrics-server, and DNS.
@@ -219,7 +226,8 @@ directly? Unset them first.
 
 - `tests/*.tftest.hcl` is the canonical plan-time test suite, split by concern
   into shards (`workload`, `data-and-scaling`, `pods-and-pooler`,
-  `chart-and-env`) so CI can run them as parallel jobs: the root suite alone
+  `chart-and-env`, which also carries `infrastructure-only`) so CI can run
+  them as parallel jobs: the root suite alone
   took over 35 minutes in one job. Each file carries its own `mock_provider`
   and `variables` header and mocks every provider (`kubernetes`, `helm`,
   `kubectl`, `random`, `time`), so it runs with no cluster, no credentials and
@@ -443,7 +451,7 @@ conventions](https://developer.hashicorp.com/terraform/language/modules/develop/
   order, and fails if `variables.tf` disagrees with it. Update the table and
   the script together, or the check goes red on an untouched checkout.
 
-  `outputs.tf` banners: `App DNS`, `Secrets`, `Infrastructure`.
+  `outputs.tf` banners: `Routing`, `Secrets`, `Backing services`, `Infrastructure-only mode`.
 
   When adding a variable, file it under the banner matching what it
   *configures*, not which feature or PR introduced it. A new OTEL sampling

@@ -29,7 +29,7 @@ SHARDS=(
   "workload tests/workload.tftest.hcl"
   "data-and-scaling tests/data-and-scaling.tftest.hcl"
   "pods-and-pooler tests/pods-and-pooler.tftest.hcl"
-  "chart-and-env tests/chart-and-env.tftest.hcl"
+  "chart-and-env tests/chart-and-env.tftest.hcl tests/infrastructure-only.tftest.hcl"
 )
 
 files_of() {

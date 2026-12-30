@@ -871,7 +871,7 @@ run "the_oci_chart_repository_keeps_its_own_shape" {
   command = plan
 
   assert {
-    condition     = helm_release.n8n.repository == null && helm_release.n8n.chart == "${var.n8n_chart_repository}/n8n"
+    condition     = helm_release.n8n[0].repository == null && helm_release.n8n[0].chart == "${var.n8n_chart_repository}/n8n"
     error_message = "The default oci:// repository must render with a null repository argument and the full oci:// path folded into chart, exactly as before."
   }
 }
@@ -884,7 +884,7 @@ run "an_https_chart_repository_resolves_through_its_index" {
   }
 
   assert {
-    condition     = helm_release.n8n.repository == "https://community-charts.github.io/helm-charts" && helm_release.n8n.chart == "n8n"
+    condition     = helm_release.n8n[0].repository == "https://community-charts.github.io/helm-charts" && helm_release.n8n[0].chart == "n8n"
     error_message = "An https:// repository must render with the repository argument set and chart as the bare name, the same shape helm_release.valkey already uses; the oci:// shape renders no index this provider can resolve."
   }
 }
