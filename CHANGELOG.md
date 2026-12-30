@@ -136,6 +136,15 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   in `docs/troubleshooting.md`, and `true` is safe for a first install onto
   a new database (it does not undo anything n8n migrated in an existing one).
   See [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#rolling-back).
+- `n8n_worker_keda_pause` and `n8n_worker_keda_paused_replica_count` pause
+  KEDA on the default worker `ScaledObject` (chart `keda.worker.pause` /
+  `pausedReplicaCount`, annotations `autoscaling.keda.sh/paused` and
+  `paused-replicas`).
+  Workers hold their current count, or the given count, `0` included.
+  Rendered only while pause is true, so existing releases see no values
+  change. Plan-time warnings fire when pause is set without
+  `k8s_keda_installed`, or a held count is set without pause. Ports
+  `n8n-io/terraform-aws-n8n#145`.
 - `tests/scripts/test-version-drift-constraints.sh`, an offline unit test for
   `tests/scripts/lib/constraints.sh`'s `constraint_accepts()` (this module's
   provider constraints plus the full operator grammar and error cases), with a
@@ -339,6 +348,18 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   and fails when `n8n-worker` is absent, reporting a real `NotFound` as a
   missing Deployment and any other `kubectl` error verbatim. Ported from
   `n8n-io/terraform-aws-n8n#152`.
+- `n8n_worker_keda_min_replicas = 0` is accepted again, for scale-to-zero on
+  the KEDA path. **This reverses the earlier rule that the input must be
+  `>= 1`**, and it is rejected without `k8s_keda_installed = true` because the
+  chart's CPU HPA cannot scale to zero. `queueMode.workerReplicaCount` and
+  `hpa.worker.minReplicas` are floored with `max(1, ...)` so the chart still
+  renders the worker Deployment and `ScaledObject`, while
+  `keda.worker.minReplicaCount` carries the raw `0`. The default of `1`
+  renders unchanged. Ports `n8n-io/terraform-aws-n8n#149`.
+- The plan-time node-capacity check counts the paused replica count in place
+  of `n8n_worker_keda_max_replicas` while it is larger and pause is on
+  (`n8n-io/terraform-aws-n8n#188`), and the CNPG connection-budget check does
+  the same (`n8n-io/terraform-aws-n8n#185`).
 
 ### Fixed
 

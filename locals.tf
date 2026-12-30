@@ -738,7 +738,7 @@ locals {
     queueMode = merge(
       {
         enabled            = true
-        workerReplicaCount = var.n8n_worker_keda_min_replicas
+        workerReplicaCount = local.n8n_worker_replica_count
       },
       var.n8n_worker_concurrency == null ? {} : { workerConcurrency = var.n8n_worker_concurrency },
     )
@@ -1014,8 +1014,11 @@ locals {
         # Yields to the KEDA ScaledObject below when the caller attests KEDA is
         # installed. Two controllers on one Deployment fight over replica count,
         # and chart 2.0 fails the render if both are on for a component.
+        # Floored at 1: the chart's schema rejects hpa.worker.minReplicas below
+        # 1 even while this HPA is disabled, and a floor of 0 is only accepted
+        # on the KEDA path (n8n_worker_keda_min_replicas).
         enabled                        = !var.k8s_keda_installed
-        minReplicas                    = var.n8n_worker_keda_min_replicas
+        minReplicas                    = local.n8n_worker_replica_count
         maxReplicas                    = var.n8n_worker_keda_max_replicas
         targetCPUUtilizationPercentage = 70
       }
@@ -2273,12 +2276,13 @@ locals {
   # token never enters the ScaledObject manifest and there is no second Secret to
   # keep in sync.
   #
-  # cooldownPeriod below only governs scale-to-zero, the delay KEDA waits
-  # after the last trigger goes idle before it would remove the final
-  # replica. This module never reaches that path: n8n_worker_keda_min_replicas
-  # is validated >= 1, so the worker Deployment and its ScaledObject always
-  # keep at least one replica, and cooldownPeriod never fires. The effective
-  # scale-down delay a caller actually observes is Kubernetes' own default HPA
+  # cooldownPeriod below governs scale-to-zero: the delay KEDA waits after the
+  # last trigger goes idle before it removes the final replica. It only fires
+  # when n8n_worker_keda_min_replicas = 0, which reaches KEDA through
+  # minReplicaCount below while queueMode.workerReplicaCount stays floored at 1
+  # (local.n8n_worker_replica_count) so the chart still renders the worker
+  # Deployment and ScaledObject. At a floor of 1 or more the effective
+  # scale-down delay a caller observes is Kubernetes' own default HPA
   # scaleDown stabilization window, 300s, which KEDA's ScaledObject inherits
   # for every scale-down step above the floor; measured live at ~298s. Chart
   # 1.20.0 added a real values path to the ScaledObject's spec.advanced
@@ -2287,10 +2291,25 @@ locals {
   # with `advanced.horizontalPodAutoscalerConfig.behavior.scaleDown`. This
   # module does not set it yet: leaving the default is a deliberate choice,
   # not a chart limitation anymore, pending a caller-facing input for it.
+  #
+  # The pause keys (keda.worker.pause / pausedReplicaCount) are merged in only
+  # while pause is on:
+  # an always-present `pause: false` would change the values string, a Helm
+  # upgrade every existing release would see for a feature it does not use.
+  # pausedReplicaCount is omitted when null, the chart's own default. Written as
+  # a merge of two conditionals because a single `pause ? { pause = true,
+  # pausedReplicaCount = n } : {}` is a type error: the true branch is an
+  # object with differently typed attributes that Terraform cannot unify with
+  # the empty false branch.
+  k8s_values_keda_worker_pause = merge(
+    var.n8n_worker_keda_pause ? { pause = true } : {},
+    var.n8n_worker_keda_pause && var.n8n_worker_keda_paused_replica_count != null ? { pausedReplicaCount = var.n8n_worker_keda_paused_replica_count } : {}
+  )
+
   k8s_values_keda = var.k8s_keda_installed ? {
     keda = {
       enabled = true
-      worker = {
+      worker = merge({
         pollingInterval = 15
         cooldownPeriod  = 60
         minReplicaCount = var.n8n_worker_keda_min_replicas
@@ -2344,7 +2363,7 @@ locals {
             # of thing a future KEDA version could start validating against.
           }
         ]
-      }
+      }, local.k8s_values_keda_worker_pause)
     }
   } : {}
 

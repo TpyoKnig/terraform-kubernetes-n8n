@@ -537,7 +537,7 @@ check "cnpg_plugins_need_the_cnpg_backend" {
 # file not found in $PATH`, reported in exactly that status condition and
 # nowhere else while the database itself runs fine. The volumeSnapshot-only
 # case is the one that same live pass caught the old over-broad condition
-# mis-firing on — which is why the gate reads barmanObjectStore rather than
+# mis-firing on, which is why the gate reads barmanObjectStore rather than
 # cnpg_backup alone; its warning-free plan is pinned by the mocked suite.
 check "cnpg_backup_needs_barman_in_the_image" {
   assert {
@@ -582,8 +582,10 @@ check "cnpg_backup_and_a_wal_archiving_plugin_conflict" {
 # Reused directly from scaling.tf's own demand model rather than duplicated:
 # main never scales past 1 (no multiMain, no hpa.main in this module's
 # always-single-main topology), worker's ceiling is
-# n8n_worker_keda_max_replicas regardless of whether KEDA or the chart's CPU
-# HPA is driving it, and webhook processor's is n8n_webhook_hpa_max_replicas
+# local.n8n_worker_modeled_max_replicas (scaling.tf): n8n_worker_keda_max_replicas,
+# or the larger n8n_worker_keda_paused_replica_count while paused, regardless of
+# whether KEDA or the chart's CPU HPA is driving it, and webhook processor's is
+# n8n_webhook_hpa_max_replicas
 # regardless of n8n_webhook_hpa_enabled, matching
 # local.n8n_peak_cpu_request_millis's own unconditional use of both.
 #
@@ -611,7 +613,7 @@ locals {
 
   n8n_postgres_peak_connections = var.db_postgresdb_pool_size * (
     1 +
-    var.n8n_worker_keda_max_replicas +
+    local.n8n_worker_modeled_max_replicas +
     var.n8n_webhook_hpa_max_replicas
   )
 }
@@ -623,10 +625,14 @@ check "postgres_pool_size_fits_known_max_connections" {
     ) : true
     error_message = join("", [
       "db_postgresdb_pool_size (${var.db_postgresdb_pool_size}) times the modeled replica ceiling ",
-      "(1 main + ${var.n8n_worker_keda_max_replicas} worker + ${var.n8n_webhook_hpa_max_replicas} webhook processor) ",
+      "(1 main + ${local.n8n_worker_modeled_max_replicas} worker + ${var.n8n_webhook_hpa_max_replicas} webhook processor) ",
       "demands up to ${local.n8n_postgres_peak_connections} connections at full scale-out, more than ",
       local.cnpg_enabled ? "cnpg_max_connections (${local.postgres_known_max_connections})." : "PostgreSQL's own stock default max_connections (100) on the external path, which this module does not manage and cannot raise for you.",
-      " Lower db_postgresdb_pool_size, lower the replica ceilings (n8n_worker_keda_max_replicas, n8n_webhook_hpa_max_replicas), ",
+      " Lower db_postgresdb_pool_size, lower the replica ceilings (n8n_worker_keda_max_replicas, n8n_webhook_hpa_max_replicas",
+      # Only named when the paused count is what the model counts: below the
+      # worker maximum, lowering it further changes nothing.
+      local.n8n_worker_modeled_max_replicas > var.n8n_worker_keda_max_replicas ? ", n8n_worker_keda_paused_replica_count (the paused count, ${local.n8n_worker_modeled_max_replicas}, is above n8n_worker_keda_max_replicas, ${var.n8n_worker_keda_max_replicas}, and only counts while it stays above it)" : "",
+      "), ",
       local.cnpg_enabled ? "or raise cnpg_max_connections (or turn on cnpg_pooler_enabled, which removes pod count from the arithmetic entirely)." : "or raise max_connections on the external server and keep it in sync with this check by hand.",
       " This diagnostic is advisory and does not fail the plan.",
     ])

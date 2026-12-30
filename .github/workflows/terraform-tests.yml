@@ -156,8 +156,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: unit-test check-webhook-routes.sh offline
-        run: tests/scripts/test-check-webhook-routes.sh
+      - name: unit-test offline shell checks
+        run: |
+          tests/scripts/test-check-webhook-routes.sh
+          tests/scripts/test-smoke-worker-minimum.sh
 
   # Offline and fast: no network, only python3, which the runner image
   # carries. It exists so a change to the drift script's constraint evaluator

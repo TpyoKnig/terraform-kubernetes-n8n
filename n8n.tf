@@ -528,7 +528,9 @@ resource "helm_release" "n8n" {
 # cnpg_pdb_enabled documents for a single-instance CloudNativePG cluster.
 # A maxUnavailable = 1 budget still lets a one-replica Deployment be evicted
 # whole, so the worker budget protects nothing until the worker runs two or
-# more replicas.
+# more replicas. At n8n_worker_keda_min_replicas = 0 and an empty queue KEDA
+# holds the Deployment at zero: the budget then selects no pods and blocks
+# nothing, and it applies again as soon as workers scale up.
 #
 # The webhook processor Deployment always exists in this module (queue mode
 # is always on, so the chart's webhookProcessor.replicaCount renders

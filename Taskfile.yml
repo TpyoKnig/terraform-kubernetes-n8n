@@ -315,8 +315,9 @@ tasks:
   ci:
     desc: >-
       Run the full local loop (fmt, validate, test, lint, banners, naming,
-      inputs-reach-workload, terraform-floor, example-parity, the
-      webhook-routes unit test, drift-constraints, docs, markdown). Mirrors every CI job except
+      inputs-reach-workload, terraform-floor, example-parity, webhook-routes and
+      smoke-worker-minimum unit tests, drift-constraints, docs, markdown).
+      Mirrors every CI job except
       checkov, test-opentofu and test-floor: checkov is a hard-fail gate in
       CI but is left out here because it needs a pinned checkov install that
       the other tasks do not (run `task checkov` separately once you have
@@ -343,6 +344,7 @@ tasks:
       - task: terraform-floor
       - task: example-parity
       - ./tests/scripts/test-check-webhook-routes.sh
+      - ./tests/scripts/test-smoke-worker-minimum.sh
       - task: drift-constraints
       - task: docs
       - task: markdown
