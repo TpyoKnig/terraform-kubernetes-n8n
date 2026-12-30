@@ -392,20 +392,22 @@ variable "n8n_extra_helm_values" {
   }
   validation {
     condition = length(var.n8n_image_pull_secrets) == 0 ? true : (
+      try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {}) != null &&
       !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "name") &&
       !contains(try(keys(try(yamldecode(var.n8n_extra_helm_values).serviceAccount, {})), []), "create")
     )
-    error_message = "n8n_extra_helm_values must not set serviceAccount.name or serviceAccount.create when n8n_image_pull_secrets is non-empty; the module-managed ServiceAccount output must match the chart."
+    error_message = "When n8n_image_pull_secrets is non-empty, n8n_extra_helm_values must keep serviceAccount as a map and must not set serviceAccount.name or serviceAccount.create; the module-managed ServiceAccount output must match the chart."
   }
 
   validation {
     condition = var.n8n_task_runners_enabled ? (
+      try(yamldecode(var.n8n_extra_helm_values).taskRunners, {}) != null &&
       !contains(
         try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []),
         "customConfig"
       )
     ) : true
-    error_message = "n8n_extra_helm_values must not set taskRunners.customConfig when n8n_task_runners_enabled is true; the module-managed ConfigMap output must match the chart."
+    error_message = "When n8n_task_runners_enabled is true, n8n_extra_helm_values must keep taskRunners as a map and must not set taskRunners.customConfig; the module-managed ConfigMap output must match the chart."
   }
 }
 

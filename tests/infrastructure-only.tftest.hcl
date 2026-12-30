@@ -221,6 +221,20 @@ run "extra_values_cannot_override_the_module_managed_service_account" {
   expect_failures = [var.n8n_extra_helm_values]
 }
 
+run "extra_values_cannot_remove_the_module_managed_service_account" {
+  command = plan
+
+  variables {
+    n8n_image_pull_secrets = ["registry-creds"]
+    n8n_image_repository   = "registry.example.com/n8n"
+    n8n_extra_helm_values  = <<-YAML
+      serviceAccount: null
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
 run "extra_values_cannot_override_the_task_runner_config_map_name" {
   command = plan
 
@@ -274,6 +288,19 @@ run "extra_values_cannot_disable_the_task_runner_config" {
       taskRunners:
         customConfig:
           enabled: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "extra_values_cannot_remove_the_task_runner_config_parent" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners: null
     YAML
   }
 
