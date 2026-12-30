@@ -7,12 +7,12 @@
 # whether the ingress controller picked up the routes, or whether a workflow
 # can actually execute. This checks all of that against a live deployment.
 #
-# It auto-detects the topology by probing the namespace. Queue mode (separate
-# worker and webhook-processor pools) is what this module deploys by default,
-# so the multi path is the usual one: pod health, queue mode, Redis, the KEDA
-# ScaledObject, HTTPS, API, and an end-to-end execution: a webhook-triggered
-# workflow through the queue, with JavaScript and Python Code nodes when the
-# workers carry the task runner sidecar.
+# This module always deploys queue mode (separate worker and webhook-processor
+# pools), and that is the only topology this script tests: pod health, queue
+# mode, Redis, the KEDA ScaledObject, HTTPS, API, and an end-to-end execution:
+# a webhook-triggered workflow through the queue, with JavaScript and Python
+# Code nodes when the workers carry the task runner sidecar.
+# A missing n8n-worker Deployment is a failure, not a different kind of install.
 #
 # Usage:
 #   # Run from the example directory, outputs are read automatically:
@@ -26,9 +26,6 @@
 #   # or next to terraform.tfstate):
 #   cp tests/scripts/.env.example tests/scripts/.env
 #   # edit .env, then run the script.
-#
-#   # Force mode (skip auto-detection):
-#   DEPLOY_MODE=multi ./tests/scripts/smoke-test.sh
 #
 # Priority: .env explicit values > Terraform outputs > built-in defaults.
 
@@ -92,7 +89,6 @@ NAMESPACE="${NAMESPACE:-${N8N_NAMESPACE:-n8n}}"
 
 N8N_URL="${N8N_URL:-}"
 N8N_API_KEY="${N8N_API_KEY:-}"
-DEPLOY_MODE="${DEPLOY_MODE:-}"        # set to 'single' or 'multi' to skip auto-detect
 
 # Route every curl request this script makes to this address, while keeping
 # the real Host header and TLS SNI. Needed when the hostname is a public
@@ -195,7 +191,7 @@ if [[ -n "$SMOKE_RESOLVE_IP" ]]; then
   curl_route=(--connect-to "::${smoke_resolve_target}:")
 fi
 
-# Multi-mode optional load test settings
+# Optional load test settings
 LOAD_TEST="${LOAD_TEST:-false}"
 LOAD_REQUESTS="${LOAD_REQUESTS:-100}"
 LOAD_CONCURRENCY="${LOAD_CONCURRENCY:-20}"
@@ -302,8 +298,8 @@ for _candidate in python3 python py; do
 done
 
 if [[ -z "$PY_JSON" ]]; then
-  warn "No working Python found - the API and execution tests will be skipped"
-  warn "  Tried: python3, python, py"
+  echo -e "${RED}ERROR: no working Python found (tried python3, python, py); it is required to read the n8n API's JSON.${RESET}" >&2
+  exit 1
 fi
 
 # `kubectl cluster-info` lists kube-system Services to build the printed
@@ -352,178 +348,29 @@ if [[ -z "$N8N_API_KEY" ]]; then
   warn "  Create one in n8n: Settings > API > Create API Key"
 fi
 
-# ── Deployment mode detection ─────────────────────────────────────────────────
+# ── Queue mode ────────────────────────────────────────────────────────────────
 
-header "Deployment Mode"
+header "Queue Mode"
 
-if [[ -n "$DEPLOY_MODE" ]]; then
-  info "Mode forced via DEPLOY_MODE=$DEPLOY_MODE"
-elif kubectl get deployment n8n-worker -n "$NAMESPACE" &>/dev/null 2>&1; then
-  DEPLOY_MODE="multi"
-else
-  DEPLOY_MODE="single"
-fi
-
-if [[ "$DEPLOY_MODE" == "multi" ]]; then
+# This module always runs queue mode and always renders the worker Deployment.
+# A missing n8n-worker is therefore a broken deployment, not a different kind
+# of install. It fails here once (missing or unreadable), and the checks that
+# need a worker skip below with "reported above" instead of failing again.
+worker_unavailable=false
+if worker_get_err=$(kubectl get deployment n8n-worker -n "$NAMESPACE" 2>&1 >/dev/null); then
   pass "Queue-mode deployment detected (n8n-worker present)"
-  info "Checks: queue mode, HPA/KEDA, Redis, single-main topology"
+elif [[ "$worker_get_err" == *"NotFound"* ]]; then
+  fail "Deployment 'n8n-worker' not found: this module always renders it, so the deployment is broken"
+  worker_unavailable=true
+  info "Check: helm status n8n -n $NAMESPACE, and kubectl get deploy -n $NAMESPACE"
 else
-  pass "Single-instance deployment detected"
-  info "Checks: SQLite PVC, task runner sidecar, Python runner"
+  fail "Cannot read Deployment n8n-worker in namespace $NAMESPACE"
+  worker_unavailable=true
+  info "$worker_get_err"
 fi
+info "Checks: queue mode, HPA/KEDA, Redis, single-main topology"
 
-# ══════════════════════════════════════════════════════════════════════════════
-# SINGLE-INSTANCE CHECKS
-# ══════════════════════════════════════════════════════════════════════════════
-
-if [[ "$DEPLOY_MODE" == "single" ]]; then
-
-# ── Pod health (single) ───────────────────────────────────────────────────────
-
-header "Pod Health"
-
-if ! kubectl get deployment n8n-main -n "$NAMESPACE" &>/dev/null; then
-  fail "Deployment 'n8n-main' not found in namespace '$NAMESPACE'"
-  echo -e "${RED}Cannot continue - no n8n deployment found.${RESET}" >&2
-  exit 1
-fi
-
-ready=$(kubectl get deployment n8n-main -n "$NAMESPACE" \
-  -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "0")
-ready="${ready:-0}"
-desired=$(kubectl get deployment n8n-main -n "$NAMESPACE" \
-  -o jsonpath='{.spec.replicas}' 2>/dev/null || echo "1")
-
-if [[ "$ready" -eq "$desired" && "$ready" -gt 0 ]]; then
-  pass "n8n-main pod: $ready/$desired ready"
-else
-  fail "n8n-main pod: $ready/$desired ready"
-fi
-
-# Surface any pods not in Running state
-bad_pods=$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/name=n8n" \
-  --no-headers 2>/dev/null \
-  | awk '{print $1, $3}' \
-  | grep -v "Running\|Completed" || true)
-if [[ -n "$bad_pods" ]]; then
-  warn "Unhealthy pods detected:"
-  while IFS= read -r line; do info "$line"; done <<< "$bad_pods"
-fi
-
-# Grab the running pod name for subsequent checks
-N8N_POD=$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/name=n8n" \
-  --field-selector=status.phase=Running \
-  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-if [[ -z "$N8N_POD" ]]; then
-  fail "Could not find a running n8n pod - remaining checks will be limited"
-else
-  info "Using pod: $N8N_POD"
-fi
-
-# ── SQLite PVC ────────────────────────────────────────────────────────────────
-
-header "SQLite Persistent Volume"
-
-pvc=$(kubectl get pvc -n "$NAMESPACE" --no-headers 2>/dev/null \
-  | grep -i "n8n\|sqlite\|data" | head -3 || true)
-
-if [[ -n "$pvc" ]]; then
-  bound=$(echo "$pvc" | grep -c "Bound" || true)
-  total=$(echo "$pvc" | wc -l | tr -d ' ')
-  if [[ "$bound" -eq "$total" ]]; then
-    pass "PVC(s) bound ($bound/$total)"
-    while IFS= read -r line; do info "$line"; done <<< "$pvc"
-  else
-    fail "One or more PVCs not bound ($bound/$total)"
-    while IFS= read -r line; do info "$line"; done <<< "$pvc"
-  fi
-else
-  warn "No PVCs found matching n8n - SQLite data may not be persisted"
-  info "Check: kubectl get pvc -n $NAMESPACE"
-fi
-
-# Verify the data directory is writable inside the running pod
-if [[ -n "$N8N_POD" ]]; then
-  data_dir=$(kubectl exec "$N8N_POD" -n "$NAMESPACE" -c n8n \
-    -- printenv N8N_USER_FOLDER 2>/dev/null \
-    || kubectl exec "$N8N_POD" -n "$NAMESPACE" -c n8n \
-    -- printenv HOME 2>/dev/null || echo "")
-
-  if [[ -n "$data_dir" ]]; then
-    if kubectl exec "$N8N_POD" -n "$NAMESPACE" -c n8n \
-        -- sh -c "test -w $data_dir" &>/dev/null; then
-      pass "Data directory is writable: $data_dir"
-    else
-      warn "Data directory may not be writable: $data_dir"
-    fi
-  fi
-fi
-
-# ── Task runner sidecar (single) ──────────────────────────────────────────────
-
-header "Task Runner Sidecar"
-
-containers=$(kubectl get deployment n8n-main -n "$NAMESPACE" \
-  -o jsonpath='{.spec.template.spec.containers[*].name}' 2>/dev/null || echo "")
-
-info "Containers in pod spec: $containers"
-
-if echo "$containers" | grep -qiE "runner"; then
-  runner_container=$(echo "$containers" | tr ' ' '\n' | grep -iE "runner" | head -1)
-  pass "Task runner sidecar found: $runner_container"
-
-  # ── Python runner ──────────────────────────────────────────────────────────
-
-  header "Python Runner"
-
-  if [[ -n "$N8N_POD" ]]; then
-    python_version=$(kubectl exec "$N8N_POD" -n "$NAMESPACE" -c "$runner_container" \
-      -- python3 --version 2>/dev/null || \
-      kubectl exec "$N8N_POD" -n "$NAMESPACE" -c "$runner_container" \
-      -- python --version 2>/dev/null || echo "")
-
-    if [[ -n "$python_version" ]]; then
-      pass "Python binary present in runner sidecar: $python_version"
-    else
-      fail "Python binary not found in runner sidecar"
-      info "Verify the runner image includes Python support"
-    fi
-
-    # Check runner sidecar logs for broker connection
-    runner_logs=$(kubectl logs "$N8N_POD" -n "$NAMESPACE" -c "$runner_container" \
-      --tail=50 2>/dev/null || true)
-
-    if echo "$runner_logs" | grep -qiE "connected|ready|broker|listening"; then
-      connected_line=$(echo "$runner_logs" | grep -iE "connected|ready|broker|listening" | tail -1)
-      pass "Runner sidecar connected to broker"
-      info "$connected_line"
-    else
-      warn "No broker connection confirmation found in runner logs (last 50 lines)"
-      info "This may be normal if the runner starts on-demand. Check manually:"
-      info "kubectl logs $N8N_POD -n $NAMESPACE -c $runner_container"
-    fi
-  else
-    skip "Python runner exec checks (no running pod found)"
-  fi
-
-else
-  warn "Task runner sidecar not detected - task runners may be disabled"
-  info "Set n8n_task_runners_enabled = true in terraform.tfvars and re-apply"
-
-  header "Python Runner"
-  skip "Python runner checks (task runner sidecar not present)"
-fi
-
-fi  # end single-instance checks
-
-# ══════════════════════════════════════════════════════════════════════════════
-# QUEUE-MODE CHECKS
-# ══════════════════════════════════════════════════════════════════════════════
-
-if [[ "$DEPLOY_MODE" == "multi" ]]; then
-
-# ── Pod health (multi) ────────────────────────────────────────────────────────
+# ── Pod health ────────────────────────────────────────────────────────────────
 
 header "Pod Health"
 
@@ -533,6 +380,10 @@ check_deployment() {
   local label="$3"
 
   if ! kubectl get deployment "$name" -n "$NAMESPACE" &>/dev/null; then
+    # An unavailable worker was already failed once at the queue-mode guard.
+    if [[ "$name" == n8n-worker && "$worker_unavailable" == true ]]; then
+      return
+    fi
     fail "Deployment '$name' not found"
     return
   fi
@@ -554,8 +405,12 @@ check_deployment() {
     fail "$label: 0/$desired pods ready"
   fi
 
-  local bad_pods
-  bad_pods=$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/component=$name" \
+  # The Deployments are named n8n-<component>, but the pods carry the bare
+  # component (main, worker, webhook-processor) in app.kubernetes.io/component.
+  # Selecting on the Deployment name matched no pod, so the check reported
+  # nothing whatever state the pods were in.
+  local component="${name#n8n-}" bad_pods
+  bad_pods=$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/component=$component" \
     --no-headers 2>/dev/null \
     | awk '{print $1, $3}' \
     | grep -v "Running\|Completed" || true)
@@ -569,40 +424,50 @@ check_deployment "n8n-main"              "$MAIN_MIN"    "Main pods"
 check_deployment "n8n-worker"            "$WORKER_MIN"  "Worker pods"
 check_deployment "n8n-webhook-processor" "$WEBHOOK_MIN" "Webhook processor pods"
 
-# ── Task runner sidecars (multi: workers only) ────────────────────────────────
+# ── Task runner sidecars (workers only) ───────────────────────────────────────
 
 header "Task Runner Sidecars"
 
 # In queue mode, Code nodes execute on worker pods: the task runner sidecar
 # belongs on workers, not on main or webhook-processor pods.
-worker_containers=$(kubectl get deployment n8n-worker -n "$NAMESPACE" \
-  -o jsonpath='{.spec.template.spec.containers[*].name}' 2>/dev/null || echo "")
-
-if echo "$worker_containers" | grep -qiE "runner"; then
-  runner_container=$(echo "$worker_containers" | tr ' ' '\n' | grep -iE "runner" | head -1)
-  pass "Task runner sidecar present on n8n-worker pods: $runner_container"
-
-  # Confirm sidecar is connected to broker in a running worker pod
-  worker_pod=$(kubectl get pods -n "$NAMESPACE" \
-    -l "app.kubernetes.io/component=worker" \
-    --field-selector=status.phase=Running \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [[ -n "$worker_pod" ]]; then
-    runner_logs=$(kubectl logs "$worker_pod" -n "$NAMESPACE" -c "$runner_container" \
-      --tail=50 2>/dev/null || true)
-    if echo "$runner_logs" | grep -qiE "connected|ready|broker|listening"; then
-      connected_line=$(echo "$runner_logs" | grep -iE "connected|ready|broker|listening" | tail -1)
-      pass "Worker runner sidecar connected to broker"
-      info "$connected_line"
-    else
-      warn "No broker connection confirmation in worker runner logs (last 50 lines)"
-      info "kubectl logs $worker_pod -n $NAMESPACE -c $runner_container"
-    fi
-  fi
+if [[ "$worker_unavailable" == true ]]; then
+  skip "Task runner sidecar checks (n8n-worker Deployment unavailable, reported above)"
 else
-  warn "Task runner sidecar not found on n8n-worker - task runners may be disabled"
-  info "Set n8n_task_runners_enabled = true in terraform.tfvars and re-apply"
+  worker_containers=$(kubectl get deployment n8n-worker -n "$NAMESPACE" \
+    -o jsonpath='{.spec.template.spec.containers[*].name}' 2>/dev/null || echo "")
+
+  if echo "$worker_containers" | grep -qiE "runner"; then
+    runner_container=$(echo "$worker_containers" | tr ' ' '\n' | grep -iE "runner" | head -1)
+    pass "Task runner sidecar present on n8n-worker pods: $runner_container"
+
+    # Confirm sidecar is connected to broker in a running worker pod
+    worker_pod=$(kubectl get pods -n "$NAMESPACE" \
+      -l "app.kubernetes.io/component=worker" \
+      --field-selector=status.phase=Running \
+      -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+
+    if [[ -n "$worker_pod" ]]; then
+      runner_logs=$(kubectl logs "$worker_pod" -n "$NAMESPACE" -c "$runner_container" \
+        --tail=50 2>/dev/null || true)
+      # "Waiting for task broker to be ready..." means NOT connected yet. The
+      # launcher logs nothing on connect; the first sign is "Waiting for
+      # launcher's task offer to be accepted..." (offer only sent once the
+      # broker is reachable), then "[runner:js]" lines once a task runs. The
+      # end-to-end Code node run below is the authoritative runner check.
+      connected_line=$(echo "$runner_logs" \
+        | grep -iE "task offer|\[runner:(js|py)\]" | tail -1 || true)
+      if [[ -n "$connected_line" ]]; then
+        pass "Worker runner sidecar connected to broker"
+        info "$connected_line"
+      else
+        warn "No broker connection confirmation in worker runner logs (last 50 lines)"
+        info "kubectl logs $worker_pod -n $NAMESPACE -c $runner_container"
+      fi
+    fi
+  else
+    warn "Task runner sidecar not found on n8n-worker - task runners may be disabled"
+    info "Set n8n_task_runners_enabled = true in terraform.tfvars and re-apply"
+  fi
 fi
 
 # ── Single-main topology ─────────────────────────────────────────
@@ -696,9 +561,16 @@ if kubectl get scaledobject n8n-worker -n "$NAMESPACE" &>/dev/null 2>&1; then
     -o jsonpath='{.spec.maxReplicaCount}' 2>/dev/null || echo "?")
   ready=$(kubectl get scaledobject n8n-worker -n "$NAMESPACE" \
     -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "?")
-  pass "Worker KEDA ScaledObject: min=$min max=$max ready=$ready (queue-depth autoscaling)"
+  if [[ "$ready" == "True" ]]; then
+    pass "Worker KEDA ScaledObject: min=$min max=$max ready=$ready (queue-depth autoscaling)"
+  else
+    # Failed once, under In-Cluster Backing Services below.
+    info "Worker KEDA ScaledObject: min=$min max=$max ready=$ready, not Ready (see the failure below)"
+  fi
 elif kubectl get hpa n8n-worker -n "$NAMESPACE" &>/dev/null 2>&1; then
   check_hpa "n8n-worker" "Worker"
+elif [[ "$worker_unavailable" == true ]]; then
+  skip "Worker autoscaler check (n8n-worker Deployment unavailable, reported above)"
 else
   warn "No autoscaler found for n8n-worker - expected KEDA ScaledObject or CPU-based HPA"
 fi
@@ -712,7 +584,9 @@ worker_pod=$(kubectl get pods -n "$NAMESPACE" \
   --field-selector=status.phase=Running \
   -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
 
-if [[ -z "$worker_pod" ]]; then
+if [[ -z "$worker_pod" && "$worker_unavailable" == true ]]; then
+  skip "Redis connectivity probe (n8n-worker Deployment unavailable, reported above)"
+elif [[ -z "$worker_pod" ]]; then
   fail "No running worker pod found to probe Redis connectivity"
 else
   info "Using worker pod: $worker_pod"
@@ -739,12 +613,6 @@ else
     fi
   fi
 fi
-
-fi  # end queue-mode checks
-
-# ══════════════════════════════════════════════════════════════════════════════
-# COMMON CHECKS (Storage, HTTP, API, Workflow execution)
-# ══════════════════════════════════════════════════════════════════════════════
 
 # ── Cluster storage: default StorageClass ─────────────────────────────────────
 # Would have caught issue #22: a cluster with no CSI driver and no default
@@ -837,9 +705,9 @@ fi
 if ! kubectl get crd scaledobjects.keda.sh &>/dev/null; then
   info "KEDA CRDs are not installed in this cluster - workers scale on the chart's CPU HPA"
 else
+  so_rc=0
   scaledobjects=$(kubectl get scaledobject -n "$NAMESPACE" --no-headers \
-    -o custom-columns=NAME:.metadata.name,READY:'.status.conditions[?(@.type=="Ready")].status' 2>/dev/null)
-  so_rc=$?
+    -o custom-columns=NAME:.metadata.name,READY:'.status.conditions[?(@.type=="Ready")].status' 2>/dev/null) || so_rc=$?
   if [[ "$so_rc" -ne 0 ]]; then
     warn "Could not list ScaledObjects in $NAMESPACE (kubectl exited $so_rc)"
   elif [[ -z "${scaledobjects//[[:space:]]/}" ]]; then
@@ -849,6 +717,8 @@ else
       [[ -z "$so_name" ]] && continue
       if [[ "$so_ready" == "True" ]]; then
         pass "KEDA ScaledObject '$so_name' is Ready"
+      elif [[ "$so_name" == n8n-worker && "$worker_unavailable" == true ]]; then
+        info "KEDA ScaledObject '$so_name' is not Ready (n8n-worker Deployment unavailable, reported above)"
       else
         fail "KEDA ScaledObject '$so_name' is not Ready (${so_ready:-unknown}) - k8s_keda_installed is true but is the KEDA operator running?"
       fi
@@ -1031,8 +901,8 @@ fi
 
 # ── Workflow execution ────────────────────────────────────────────────────────
 #
-# Queue mode: Webhook → Set, then a JS Code node when the worker pods carry the
-# task runner sidecar, and a Python Code node when that sidecar runs Python.
+# Webhook → Set, then a JS Code node when the worker pods carry the task
+# runner sidecar, and a Python Code node when that sidecar runs Python.
 # Code nodes run on workers in queue mode, so this is the end-to-end runner
 # check. The sidecar check above only confirms the runner container and its
 # logs; a Code node that executes proves the runner reached the task broker
@@ -1047,27 +917,21 @@ fi
 # here and a deployment that left Python out is not failed for it.
 # SMOKE_SKIP_PYTHON=true leaves the Python node out regardless, for a runner
 # image without Python.
-#
-# Single mode: Webhook → JS Code → Python Code, on the standalone pod's sidecar.
 
-if [[ "$DEPLOY_MODE" == "single" ]]; then
-  header "Workflow Execution (JS + Python runners)"
-else
-  header "Workflow Execution via Queue"
-fi
+header "Workflow Execution via Queue"
 
 # Resolved before the credentials check below, so a reason for leaving a node
 # out is reported whether or not the test then runs.
 smoke_js_runner=false
 smoke_py_runner=false
-if [[ "$DEPLOY_MODE" == "single" ]] || echo "${worker_containers:-}" | grep -qiE "runner"; then
+if echo "${worker_containers:-}" | grep -qiE "runner"; then
   smoke_js_runner=true
   smoke_py_runner=true
 fi
 if [[ "$smoke_py_runner" == true && "$SMOKE_SKIP_PYTHON" == true ]]; then
   smoke_py_runner=false
   info "Python runner not exercised: SMOKE_SKIP_PYTHON=true"
-elif [[ "$smoke_py_runner" == true && "$DEPLOY_MODE" == "multi" ]]; then
+elif [[ "$smoke_py_runner" == true ]]; then
   # Chart 2.0 mounts the launcher config at taskRunners.customConfig's
   # ConfigMap; the volume name is the chart's. Without that volume the runner
   # image's own config applies, and the default image runs Python.
@@ -1089,55 +953,54 @@ elif [[ "$smoke_py_runner" == true && "$DEPLOY_MODE" == "multi" ]]; then
   fi
 fi
 
-if [[ -z "$N8N_URL" || -z "$N8N_API_KEY" || -z "$PY_JSON" ]]; then
-  skip "Workflow execution test (requires N8N_URL, N8N_API_KEY and a working Python)"
+if [[ -z "$N8N_URL" || -z "$N8N_API_KEY" ]]; then
+  skip "Workflow execution test (requires N8N_URL and N8N_API_KEY)"
+elif [[ "$worker_unavailable" == true ]]; then
+  skip "Workflow execution test (n8n-worker Deployment unavailable, reported above)"
 else
   webhook_path="smoke-test-$$"
 
-  smoke_set=false
-  [[ "$DEPLOY_MODE" == "multi" ]] && smoke_set=true
-
-  workflow_desc="Webhook"
-  [[ "$smoke_set" == true ]] && workflow_desc="$workflow_desc → Set"
+  workflow_desc="Webhook → Set"
   [[ "$smoke_js_runner" == true ]] && workflow_desc="$workflow_desc → JS Code"
   [[ "$smoke_py_runner" == true ]] && workflow_desc="$workflow_desc → Python Code"
 
-  # The payload is built in Python so the optional nodes chain without a JSON
-  # string per combination.
-  workflow_payload=$(WEBHOOK_PATH="$webhook_path" RUN_SET="$smoke_set" RUN_JS="$smoke_js_runner" RUN_PY="$smoke_py_runner" "$PY_JSON" - <<'PYEOF'
+  # Webhook → Set, plus JS/Python Code nodes when the matching task runner
+  # is enabled on the workers (Code nodes run on workers in queue mode, so
+  # this is the only end-to-end runner check).
+  workflow_payload=$(WEBHOOK_PATH="$webhook_path" RUN_JS="$smoke_js_runner" RUN_PY="$smoke_py_runner" "$PY_JSON" - <<'PYEOF'
 import json, os
 p = os.environ["WEBHOOK_PATH"]
-webhook = {"id": "a1b2c3d4-0001-0001-0001-000000000001", "name": "Webhook",
-    "type": "n8n-nodes-base.webhook", "typeVersion": 1, "webhookId": p,
-    "parameters": {"httpMethod": "POST", "path": p, "responseMode": "onReceived"}}
-optional = []
-if os.environ["RUN_SET"] == "true":
-    optional.append({"id": "a1b2c3d4-0002-0002-0002-000000000002", "name": "Set",
-        "type": "n8n-nodes-base.set", "typeVersion": 3.4,
-        "parameters": {"assignments": {"assignments": [
-            {"id": "1", "name": "smoke_test", "value": "passed", "type": "string"}]}}})
+nodes = [
+    {"id": "a1b2c3d4-0001-0001-0001-000000000001", "name": "Webhook",
+     "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [250, 300],
+     "webhookId": p,
+     "parameters": {"httpMethod": "POST", "path": p, "responseMode": "onReceived"}},
+    {"id": "a1b2c3d4-0002-0002-0002-000000000002", "name": "Set",
+     "type": "n8n-nodes-base.set", "typeVersion": 3.4, "position": [450, 300],
+     "parameters": {"assignments": {"assignments": [
+         {"id": "1", "name": "smoke_test", "value": "passed", "type": "string"}]}}},
+]
+chain = ["Set"]
 if os.environ["RUN_JS"] == "true":
-    optional.append({"id": "a1b2c3d4-0003-0003-0003-000000000003", "name": "JS Code",
-        "type": "n8n-nodes-base.code", "typeVersion": 2,
+    nodes.append({"id": "a1b2c3d4-0003-0003-0003-000000000003", "name": "JS Code",
+        "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [650, 300],
         "parameters": {"jsCode": "return [{ json: { js_runner: 'passed' } }];"}})
+    chain.append("JS Code")
 if os.environ["RUN_PY"] == "true":
     # language "python" runs on the native Python runner on n8n 2.x and 3.x
     # (Pyodide was removed in 2.0).
-    optional.append({"id": "a1b2c3d4-0004-0004-0004-000000000004", "name": "Python Code",
-        "type": "n8n-nodes-base.code", "typeVersion": 2,
+    nodes.append({"id": "a1b2c3d4-0004-0004-0004-000000000004", "name": "Python Code",
+        "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [850, 300],
         "parameters": {"language": "python",
                        "pythonCode": "return [{'json': {'python_runner': 'passed'}}]"}})
-nodes = [webhook] + optional
-for i, node in enumerate(nodes):
-    node["position"] = [250 + 200 * i, 300]
-conns = {a["name"]: {"main": [[{"node": b["name"], "type": "main", "index": 0}]]}
-         for a, b in zip(nodes, nodes[1:])}
+    chain.append("Python Code")
+conns = {"Webhook": {"main": [[{"node": "Set", "type": "main", "index": 0}]]}}
+for a, b in zip(chain, chain[1:]):
+    conns[a] = {"main": [[{"node": b, "type": "main", "index": 0}]]}
 print(json.dumps({"name": "__smoke-test__", "nodes": nodes, "connections": conns, "settings": {}}))
 PYEOF
 )
-
-  exec_success_msg="Execution completed successfully"
-  [[ "$DEPLOY_MODE" == "multi" ]] && exec_success_msg="$exec_success_msg - queue mode is working"
+  exec_success_msg="Execution completed successfully - queue mode is working"
   [[ "$smoke_js_runner" == true ]] && exec_success_msg="$exec_success_msg (JS runner exercised)"
   [[ "$smoke_py_runner" == true ]] && exec_success_msg="$exec_success_msg (Python runner exercised)"
 
@@ -1175,77 +1038,85 @@ PYEOF
     else
       pass "Test workflow activated"
 
-      if [[ "$DEPLOY_MODE" == "multi" ]]; then
-        info "Waiting 5s for webhook-processor to register the new webhook..."
-        sleep 5
-        info "Triggering execution via webhook - will be queued to a worker"
+      info "Waiting 5s for webhook-processor to register the new webhook..."
+      sleep 5
+      info "Triggering execution via webhook - will be queued to a worker"
 
-        trigger_status=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null -w "%{http_code}" \
-          --max-time 15 \
-          -X POST \
-          -H "Content-Type: application/json" \
-          -d '{"smoke_test": true}' \
-          "${N8N_URL%/}/webhook/${webhook_path}" 2>/dev/null) || true
-        [[ -z "$trigger_status" ]] && trigger_status="000"
-        trigger_body=""
-      else
-        info "Triggering execution via webhook → Code node (exercises task runner)"
-
-        # Poll until the webhook is registered (up to 15s)
-        trigger_status="000"
-        trigger_body=""
-        for _w in $(seq 1 5); do
-          sleep 3
-          trigger_response=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -w "\n%{http_code}" \
-            --max-time 15 \
-            -X POST \
-            -H "Content-Type: application/json" \
-            -d '{"smoke_test": true}' \
-            "${N8N_URL%/}/webhook/${webhook_path}" 2>/dev/null || echo -e "\n000")
-          trigger_status=$(echo "$trigger_response" | tail -1)
-          trigger_body=$(echo "$trigger_response" | sed '$d')
-          [[ "$trigger_status" =~ ^2 ]] && break
-          [[ "$trigger_status" == "404" ]] && continue
-          break
-        done
-      fi
+      trigger_status=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} -o /dev/null -w "%{http_code}" \
+        --max-time 15 \
+        -X POST \
+        -H "Content-Type: application/json" \
+        -d '{"smoke_test": true}' \
+        "${N8N_URL%/}/webhook/${webhook_path}" 2>/dev/null) || true
+      [[ -z "$trigger_status" ]] && trigger_status="000"
+      trigger_body=""
 
       if [[ "$trigger_status" =~ ^2 ]]; then
         pass "Webhook triggered (HTTP $trigger_status)"
 
         info "Waiting for execution to complete..."
-        exec_state="unknown"
+        exec_state="unreadable"
         # 30 x 2s = 60s. A freshly booted worker's first job pays a one-time
         # cold-start cost connecting to Redis/the broker; observed taking
         # ~30-40s on a brand-new cluster even though the job itself is
         # trivial, so the old 15 x 2s = 30s budget produced a false warning
         # on an execution that in fact went on to succeed seconds later.
+        # 'no_record' only for a well-formed response with an empty 'data'
+        # list. An error body (401/403/5xx JSON without 'data') or a failed
+        # request is 'unreadable', so an API error cannot pass as "no record".
+        # 'unreadable' is not an n8n status; 'unknown' is one, so it is not
+        # reused as the sentinel. exec_last keeps the last status the API
+        # returned, so one failed read on the final poll does not hide it.
+        exec_last=""
         for i in $(seq 1 30); do
           sleep 2
           exec_state=$(curl -sk ${curl_route[@]+"${curl_route[@]}"} \
             --max-time 10 \
             -H "X-N8N-API-KEY: $N8N_API_KEY" \
             "${N8N_URL%/}/api/v1/executions?workflowId=${workflow_id}&limit=1" 2>/dev/null \
-            | "$PY_JSON" -c "import sys,json; d=json.load(sys.stdin); execs=d.get('data',[]); print(execs[0]['status'] if execs else 'pending')" 2>/dev/null \
-            || echo "unknown")
+            | "$PY_JSON" -c "import sys,json; d=json.load(sys.stdin); e=d.get('data') if isinstance(d,dict) else None; sys.exit(1) if not isinstance(e,list) else print(e[0]['status'] if e else 'no_record')" 2>/dev/null \
+            || echo "unreadable")
+          [[ "$exec_state" != "unreadable" ]] && exec_last="$exec_state"
 
           if [[ "$exec_state" == "success" ]]; then
             pass "$exec_success_msg"
             break
           elif [[ "$exec_state" == "error" || "$exec_state" == "crashed" ]]; then
             fail "Execution ended with status: $exec_state"
-            if [[ "$DEPLOY_MODE" == "single" && -n "${N8N_POD:-}" ]]; then
-              info "Check logs: kubectl logs $N8N_POD -n $NAMESPACE -c n8n --tail=50"
-            elif [[ "$DEPLOY_MODE" == "multi" ]]; then
-              info "Check logs: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c n8n-worker --tail=50"
-              if [[ "$smoke_js_runner" == true ]]; then
-                info "and the runner sidecar: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c task-runner --tail=50"
-              fi
+            info "Check logs: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c n8n-worker --tail=50"
+            if [[ "$smoke_js_runner" == true ]]; then
+              info "and the runner sidecar: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker -c task-runner --tail=50"
             fi
             break
           elif [[ "$i" -eq 30 ]]; then
-            warn "Execution still in state '$exec_state' after 60s"
-            if [[ "$DEPLOY_MODE" == "multi" ]]; then
+            exec_state="${exec_last:-unreadable}"
+            if [[ "$exec_state" == "new" ]]; then
+              # Never picked up: nothing consumed the queued job. A slow
+              # run would be 'running' by now.
+              fail "Execution never left state 'new' after 60s: no worker picked it up"
+              info "Check: kubectl get pods -n $NAMESPACE -l app.kubernetes.io/component=worker; kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
+            elif [[ "$exec_state" == "waiting" ]]; then
+              # 'waiting' is a suspended run (normally a Wait node). This
+              # workflow has none, so it cannot finish from here.
+              fail "Execution suspended in state 'waiting' after 60s, but the test workflow has no Wait node"
+              info "Check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
+            elif [[ "$exec_state" == "no_record" ]]; then
+              # An empty list proves neither failure nor success: with
+              # n8n_executions_data_save_on_success = "none", n8n deletes
+              # the record of a successful run, and the list may also omit
+              # an execution that is still running.
+              warn "No execution record returned for the test workflow after 60s: outcome unverified (not created, still running, or deleted by n8n_executions_data_save_on_success = \"none\")"
+              info "Check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
+            elif [[ "$exec_state" == "unknown" ]]; then
+              # A real n8n status: indeterminate, typically an execution
+              # interrupted by a restart. Recovery may later mark it crashed.
+              warn "Execution in indeterminate state 'unknown' after 60s: likely interrupted (worker or main restart); n8n recovery may mark it crashed"
+              info "Check restarts: kubectl get pods -n $NAMESPACE; kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
+            elif [[ "$exec_state" == "unreadable" ]]; then
+              fail "Could not read execution status from ${N8N_URL%/}/api/v1/executions in 60s (request failed or error response)"
+              info "Check: curl -sk -H 'X-N8N-API-KEY: ...' '${N8N_URL%/}/api/v1/executions?workflowId=${workflow_id}&limit=1'"
+            else
+              warn "Execution still in state '$exec_state' after 60s"
               info "May be slow to process - check: kubectl logs -n $NAMESPACE -l app.kubernetes.io/component=worker --tail=50"
             fi
           fi
@@ -1262,7 +1133,7 @@ PYEOF
   fi
 fi
 
-# ── Worker scaling test (multi only, optional) ────────────────────────────────
+# ── Worker scaling test (optional) ────────────────────────────────────────────
 #
 # Creates a temporary CPU-burning workflow, queues LOAD_REQUESTS concurrent
 # executions, and verifies that the worker HPA/KEDA scales up.
@@ -1270,14 +1141,14 @@ fi
 # Why not /healthz? Those requests never touch worker pods, they hit the main
 # pods' HTTP listener. Workers only get CPU when executing workflows.
 
-if [[ "$DEPLOY_MODE" == "multi" ]]; then
-
 header "Worker Scaling Test"
 
 if [[ "$LOAD_TEST" != "true" ]]; then
   skip "Load scaling test (set LOAD_TEST=true to enable)"
-elif [[ -z "$N8N_URL" || -z "$N8N_API_KEY" || -z "$PY_JSON" ]]; then
-  skip "Load scaling test (requires N8N_URL, N8N_API_KEY and a working Python)"
+elif [[ "$worker_unavailable" == true ]]; then
+  skip "Load scaling test (n8n-worker Deployment unavailable, reported above)"
+elif [[ -z "$N8N_URL" || -z "$N8N_API_KEY" ]]; then
+  skip "Load scaling test (requires N8N_URL and N8N_API_KEY)"
 else
   SCALER_MODE=""
   if kubectl get hpa n8n-worker -n "$NAMESPACE" &>/dev/null; then
@@ -1474,13 +1345,11 @@ EOF
   fi
 fi
 
-fi  # end multi-only load test
-
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo ""
 echo -e "${BOLD}══════════════════════════════════════${RESET}"
-echo -e "${BOLD}  Smoke Test Summary  [mode: $DEPLOY_MODE]${RESET}"
+echo -e "${BOLD}  Smoke Test Summary${RESET}"
 echo -e "${BOLD}══════════════════════════════════════${RESET}"
 echo -e "  ${GREEN}Passed:${RESET}  $PASS"
 echo -e "  ${RED}Failed:${RESET}  $FAIL"
