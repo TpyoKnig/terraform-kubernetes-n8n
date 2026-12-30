@@ -9,11 +9,12 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 This release syncs the module with `n8n-io/terraform-aws-n8n` `main`
 (upstream `7e91a42..7d80f77`, 70 commits, each triaged). Its headline is the
-n8n Helm chart 2.0 and n8n 3.4.1 adoption (n8n-io/terraform-aws-n8n#206) with
-the opt-in atomic release and n8n-owned task timeout that came with it
-(#224): a one-way upgrade, so read **Breaking** first. Alongside it come
-worker scale-to-zero and KEDA pause (#145, #149, #185, #188), a configurable
-task-runner image repository (#168), plan-time guards for deprecated and
+n8n Helm chart 2.0 upgrade (n8n-io/terraform-aws-n8n#206), now paired with this
+module's 3.7.6 default image (chart appVersion 3.4.1), and the opt-in atomic
+release and n8n-owned task timeout that came with it (#224): a one-way upgrade,
+so read **Breaking** first. Alongside it come worker scale-to-zero and KEDA
+pause (#145, #149, #185, #188), a configurable task-runner image repository
+(#168), plan-time guards for deprecated and
 chart-owned environment names (#148, #160), 63-character DNS label bounds
 (#127), and the CI and test tooling upstream added (a markdownlint gate #128,
 a second checkov pass #130 and #199, a Helm values render job #222, drift
@@ -24,7 +25,7 @@ Community-edition, workload-only module and are not ported.
 ### Breaking
 
 This release moves the n8n Helm chart `1.21.0` -> `2.0.0` and, with the
-default `n8n_image_tag`, n8n `2.49.6` -> `3.4.1`. Read
+default `n8n_image_tag`, n8n `2.49.6` -> `3.7.6`. Read
 [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#chart-1210-to-200-n8n-2496-to-341)
 before you apply. The changes that need a decision or an action:
 
@@ -132,7 +133,7 @@ a workflow and a credential in place planned `2 to add, 2 to change, 0 to
 destroy`, migrated the database to n8n `3.4.1`, left the workflow and the
 credential working, and left the next plan empty. The editor was unavailable
 for about 50 seconds while main restarted; webhooks kept answering. See
-"Verified live" in the upgrade guide.
+"Historical live verification" in the upgrade guide.
 
 ### Added
 
@@ -305,8 +306,9 @@ for about 50 seconds while main restarted; webhooks kept answering. See
     every accepted chart renders it.
 - Ported from n8n-io/terraform-aws-n8n#206: **BREAKING: default `n8n_chart_version`
   moves `1.21.0` -> `2.0.0` and default `n8n_image_tag` moves `2.49.6` ->
-  `3.4.1`** (the chart's appVersion), published at the existing
-  `n8n_chart_repository`. n8n 3.0 changes the database on its first start,
+  `3.7.6`**. The chart at the existing `n8n_chart_repository` declares
+  `appVersion` `3.4.1`; the module pins the application image independently.
+  n8n 3.0 changes the database on its first start,
   so the upgrade is one-way; see "Breaking" above. n8n 3.0 also
   turns on encryption key rotation (main creates a data key in the database
   on its first start, and exits if its database user cannot) and stops

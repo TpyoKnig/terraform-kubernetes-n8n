@@ -401,7 +401,7 @@ locals {
     # the module, see k8s_values_webhook), where earlier charts left them to
     # the module on a split ingress. n8n deprecated WEBHOOK_URL as of n8n
     # 2.35.0 (an alias of N8N_WEBHOOK_URL since 2.30.0); it is not listed
-    # because n8n_image_tag's pinned default (3.4.1) is past that, and chart 2.x
+    # because n8n_image_tag's pinned default (3.7.6) is past that, and chart 2.x
     # needs n8n 3.x.
     "N8N_WEBHOOK_URL",     # [chart]
     "N8N_EDITOR_BASE_URL", # [chart]
