@@ -3,7 +3,8 @@
 
 # ── Autoscaling capacity model ────────────────────────────────────────────────
 # The autoscaler ceilings (n8n_webhook_hpa_max_replicas,
-# n8n_worker_keda_max_replicas) and the per-pod CPU requests have to be sized
+# n8n_worker_keda_max_replicas, or n8n_worker_keda_paused_replica_count while
+# n8n_worker_keda_pause is true and it is larger) and the per-pod CPU requests have to be sized
 # against what the cluster can actually schedule, and nothing in Kubernetes
 # couples them. Set a ceiling above what the cluster can ever hold and the
 # autoscalers still scale toward it: pods pile up Pending with "Insufficient
@@ -78,6 +79,27 @@ locals {
     )
   }
 
+  # The worker Deployment's ceiling as the capacity and connection-budget
+  # checks model it. While n8n_worker_keda_pause is true on the KEDA path,
+  # KEDA holds the worker Deployment at n8n_worker_keda_paused_replica_count,
+  # which may exceed n8n_worker_keda_max_replicas. A null count freezes workers
+  # at their current count, which the model assumes is within the maximum: an
+  # assumption, not a guarantee, since workers held at a larger explicit count
+  # stay there if the count is cleared while the pause is still on. A count
+  # set without pause, or without KEDA (no ScaledObject exists to carry it), is
+  # inert and not counted. Shared with postgres_cnpg.tf's connection budget.
+  n8n_worker_modeled_max_replicas = max(
+    var.n8n_worker_keda_max_replicas,
+    var.k8s_keda_installed && var.n8n_worker_keda_pause ? coalesce(var.n8n_worker_keda_paused_replica_count, 0) : 0,
+  )
+
+  # queueMode.workerReplicaCount. The chart gates both the worker Deployment
+  # and the worker ScaledObject on `gt (int workerReplicaCount) 0`, so passing a
+  # floor of 0 straight through rendered neither. Floored at 1 here so both
+  # always render; keda.worker.minReplicaCount keeps the caller's raw floor
+  # (locals.tf), so KEDA itself scales the Deployment to zero.
+  n8n_worker_replica_count = max(1, var.n8n_worker_keda_min_replicas)
+
   # What the n8n app pods (main, task runner, worker, webhook) and backend pods
   # (postgres, pooler, valkey) request when every autoscaler sits at its
   # ceiling simultaneously. Not a forecast: the point is that this number must
@@ -85,13 +107,32 @@ locals {
   # own maximum.
   n8n_peak_cpu_request_millis = local.n8n_cpu_requests_readable ? (
     1 * (local.n8n_cpu_request_millis["main"] + local.n8n_cpu_request_millis["task_runner"]) +
-    var.n8n_worker_keda_max_replicas * (local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]) +
+    local.n8n_worker_modeled_max_replicas * (local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]) +
     var.n8n_webhook_hpa_max_replicas * local.n8n_cpu_request_millis["webhook"] +
     var.cnpg_instances * local.n8n_backend_cpu_request_millis["postgres"] +
     var.cnpg_pooler_instances * local.n8n_backend_cpu_request_millis["pooler"] +
     local.n8n_backend_cpu_request_millis["valkey"]
   ) : 0
+}
 
+# The chart only renders autoscaling.keda.sh/paused-replicas while the worker
+# ScaledObject is paused (templates/_helpers.tpl, n8n.kedaAnnotations), so a
+# held count set without pause is silently inert.
+check "worker_keda_paused_replica_count_requires_pause" {
+  assert {
+    condition     = var.n8n_worker_keda_paused_replica_count != null ? var.n8n_worker_keda_pause : true
+    error_message = "n8n_worker_keda_paused_replica_count is set while n8n_worker_keda_pause is false. The chart only renders autoscaling.keda.sh/paused-replicas while the worker ScaledObject is paused, so the count is inert. Set n8n_worker_keda_pause = true or clear the count."
+  }
+}
+
+# Pause is a KEDA ScaledObject annotation. Without k8s_keda_installed the
+# chart's CPU HPA scales workers and local.k8s_values_keda renders nothing, so
+# the pause never reaches the cluster.
+check "worker_keda_pause_requires_keda" {
+  assert {
+    condition     = var.n8n_worker_keda_pause ? var.k8s_keda_installed : true
+    error_message = "n8n_worker_keda_pause is true but k8s_keda_installed is false. The pause is an annotation on the worker KEDA ScaledObject, which is only rendered when KEDA is attested; the CPU HPA the chart uses otherwise has no pause, so workers keep autoscaling. Set k8s_keda_installed = true or clear n8n_worker_keda_pause."
+  }
 }
 
 # ── Cluster capacity diagnostic ────────────────────────────
@@ -117,7 +158,9 @@ module "cluster_capacity" {
 
   demand_breakdown = join("", [
     "main 1 × ${local.n8n_cpu_request_millis["main"] + local.n8n_cpu_request_millis["task_runner"]}m, ",
-    "worker ${var.n8n_worker_keda_max_replicas} × ${local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]}m, ",
+    "worker ${local.n8n_worker_modeled_max_replicas} × ${local.n8n_cpu_request_millis["worker"] + local.n8n_cpu_request_millis["task_runner"]}m",
+    local.n8n_worker_modeled_max_replicas > var.n8n_worker_keda_max_replicas ? " (the paused count, held while n8n_worker_keda_pause is true, is above n8n_worker_keda_max_replicas ${var.n8n_worker_keda_max_replicas}; lower n8n_worker_keda_paused_replica_count too)" : "",
+    ", ",
     "webhook ${var.n8n_webhook_hpa_max_replicas} × ${local.n8n_cpu_request_millis["webhook"]}m",
     local.n8n_backend_cpu_requests["postgres"] != null ? ", postgres ${var.cnpg_instances} × ${local.n8n_backend_cpu_request_millis["postgres"]}m" : "",
     local.n8n_backend_cpu_requests["pooler"] != null ? ", pooler ${var.cnpg_pooler_instances} × ${local.n8n_backend_cpu_request_millis["pooler"]}m" : "",

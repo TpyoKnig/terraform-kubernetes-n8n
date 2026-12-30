@@ -398,6 +398,22 @@ check keda "a worker ScaledObject triggers on both Bull lists the module names, 
 check_none keda "the chart renders no HPA of its own on the KEDA path (the module's webhook HPA is a separate resource)" \
   '[objs("HorizontalPodAutoscaler")[] | .metadata.name]'
 
+# Worker floor of 0 and pause. The chart gates the worker Deployment and the
+# worker ScaledObject on workerReplicaCount > 0, so the module floors
+# queueMode.workerReplicaCount at 1 while keda.worker.minReplicaCount keeps the
+# raw 0: both objects must still render, with KEDA's own floor at 0. With pause
+# on, the ScaledObject must carry autoscaling.keda.sh/paused and paused-replicas,
+# which proves keda.worker.pause and pausedReplicaCount reach the chart under
+# those names; with it off, neither annotation may render.
+scenario keda-floor-zero -var=k8s_keda_installed=true -var=n8n_worker_keda_min_replicas=0
+check keda-floor-zero "a worker Deployment and a ScaledObject with minReplicaCount 0 render, and neither pause annotation does" \
+  '(dep("n8n-worker").kind == "Deployment")
+   and ([objs("ScaledObject")[] | select(.spec.scaleTargetRef.name == "n8n-worker") | [.spec.minReplicaCount, ((.metadata.annotations // {}) | has("autoscaling.keda.sh/paused") or has("autoscaling.keda.sh/paused-replicas"))]] == [[0, false]])'
+scenario keda-paused -var=k8s_keda_installed=true -var=n8n_worker_keda_min_replicas=0 -var=n8n_worker_keda_pause=true -var=n8n_worker_keda_paused_replica_count=2
+check keda-paused "n8n_worker_keda_pause renders autoscaling.keda.sh/paused and paused-replicas on the worker ScaledObject, beside a Deployment and a minReplicaCount of 0" \
+  '(dep("n8n-worker").kind == "Deployment")
+   and ([objs("ScaledObject")[] | select(.spec.scaleTargetRef.name == "n8n-worker") | [.spec.minReplicaCount, .metadata.annotations["autoscaling.keda.sh/paused"], .metadata.annotations["autoscaling.keda.sh/paused-replicas"]]] == [[0, "true", "2"]])'
+
 # ── No Ingress ────────────────────────────────────────────────────────────────
 # Without an Ingress or route the chart computes no N8N_PROXY_HOPS, so the
 # module's value rides env.shared to every pod, and the webhook and editor
