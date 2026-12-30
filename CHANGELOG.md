@@ -24,7 +24,7 @@ Community-edition, workload-only module and are not ported.
 ### Breaking
 
 This release moves the n8n Helm chart `1.21.0` -> `2.0.0` and, with the
-default `n8n_image_tag`, n8n `2.49.6` -> `3.4.1`. Read
+default `n8n_image_tag`, n8n `2.49.6` -> `3.7.6`. Read
 [docs/upgrading-n8n.md](./docs/upgrading-n8n.md#chart-1210-to-200-n8n-2496-to-341)
 before you apply. The changes that need a decision or an action:
 
@@ -226,6 +226,9 @@ for about 50 seconds while main restarted; webhooks kept answering. See
   as checked.
 
 ### Changed
+
+- The pinned n8n application image moves from `3.4.1` to `3.7.6`; the Helm
+  chart remains independently pinned at `2.0.0`.
 
 - Ported from n8n-io/terraform-aws-n8n#206: **BREAKING: this module's Helm values
   now target the n8n chart's 2.0 input schema** (env as per-component maps,
