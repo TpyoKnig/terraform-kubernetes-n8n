@@ -96,11 +96,14 @@ assume both.
 NS=$(terraform output -raw namespace)
 
 # ConfigMaps from the module (an empty map creates nothing).
-terraform output -json n8n_config_maps | jq --arg ns "$NS" '{
-  apiVersion: "v1", kind: "List",
-  items: (to_entries | map({apiVersion: "v1", kind: "ConfigMap",
-                            metadata: {name: .key, namespace: $ns}, data: .value}))
-}' | kubectl apply -f -
+CONFIG_MAPS=$(terraform output -json n8n_config_maps)
+if [ "$(printf '%s' "$CONFIG_MAPS" | jq 'length')" -gt 0 ]; then
+  printf '%s' "$CONFIG_MAPS" | jq --arg ns "$NS" '{
+    apiVersion: "v1", kind: "List",
+    items: (to_entries | map({apiVersion: "v1", kind: "ConfigMap",
+                              metadata: {name: .key, namespace: $ns}, data: .value}))
+  }' | kubectl apply -f -
+fi
 
 VALUES=$(mktemp)            # mktemp creates a file only you can read
 terraform output -json n8n_helm_values | jq -r '.[0]' > "$VALUES"

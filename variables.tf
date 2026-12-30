@@ -401,11 +401,11 @@ variable "n8n_extra_helm_values" {
   validation {
     condition = var.n8n_task_runners_enabled ? (
       !contains(
-        try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners.customConfig, {})), []),
-        "configMapName"
+        try(keys(try(yamldecode(var.n8n_extra_helm_values).taskRunners, {})), []),
+        "customConfig"
       )
     ) : true
-    error_message = "n8n_extra_helm_values must not set taskRunners.customConfig.configMapName when n8n_task_runners_enabled is true; the module-managed ConfigMap output must match the chart."
+    error_message = "n8n_extra_helm_values must not set taskRunners.customConfig when n8n_task_runners_enabled is true; the module-managed ConfigMap output must match the chart."
   }
 }
 

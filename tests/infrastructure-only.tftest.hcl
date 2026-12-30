@@ -236,6 +236,50 @@ run "extra_values_cannot_override_the_task_runner_config_map_name" {
   expect_failures = [var.n8n_extra_helm_values]
 }
 
+run "extra_values_cannot_remove_the_task_runner_config" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners:
+        customConfig: null
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "extra_values_cannot_change_the_task_runner_config_map_key" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners:
+        customConfig:
+          configMapKey: other-key
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
+run "extra_values_cannot_disable_the_task_runner_config" {
+  command = plan
+
+  variables {
+    n8n_task_runners_enabled = true
+    n8n_extra_helm_values    = <<-YAML
+      taskRunners:
+        customConfig:
+          enabled: false
+    YAML
+  }
+
+  expect_failures = [var.n8n_extra_helm_values]
+}
+
 # ── The n8n 3.x image rule moves to the output ────────────────────────────────
 
 run "false_rejects_an_n8n_2x_image_through_the_values_output" {
