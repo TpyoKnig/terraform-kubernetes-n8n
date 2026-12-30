@@ -28,7 +28,14 @@
 # a rename. `resource[0]` and `resource["name"]` are different addresses, so a
 # gated resource that gains an index needs a block per instance.
 #
-# The file is empty by design: no resource in this module has been re-addressed
-# since the Kubernetes port. It exists so that the convention is already in
-# place the first time one is, rather than being invented under pressure during
-# a rename.
+# Only one resource has been re-addressed since the Kubernetes port:
+# create_n8n_workload (infrastructure-only mode). Every
+# other resource that mode skips already carried a count; helm_release.n8n was
+# unconditional, so its address gains an [0]. Terraform moves a singleton to
+# [0] on its own when count is added; the block makes that explicit, so nobody
+# mistakes the plan for a destroy and recreate of the n8n release.
+
+moved {
+  from = helm_release.n8n
+  to   = helm_release.n8n[0]
+}
